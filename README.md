@@ -63,9 +63,15 @@ location checks, forward-migration identity and no-op CLI detection. Use
 `settings::normalize_with_policy` to combine provider policies; generic
 `settings::normalize` rejects bundled languages that require provider policy.
 `Schema::render`, `Schema::extract_with_capabilities` and `deck::compose`
-require explicit `Capabilities::for_backend::<B>()` provider policy. These Rust
-interfaces are under development; pin compatible revisions of the core and
-providers together.
+require explicit `Capabilities::for_backend::<B>()` provider policy. SQL core
+does not branch on provider language names: custom providers supply their own
+templates, bundled strategy selection, root namespaces, language-level keys
+and CLI program name through `Backend` hooks and may select multiple services.
+Providers migrating with `LANGUAGE` `rust` or `typescript` must implement
+`bundled_template`, `default_root_namespace`, `uses_bundled_strategy` and
+`language_key` for `templateSourcesDirectory` to preserve previous behavior.
+These Rust interfaces are under development; pin compatible revisions of the
+core and providers together.
 
 ## Forward migrations
 
