@@ -243,7 +243,7 @@ dependencies = [
 [[package]]
 name = "smithplates-codegen-core"
 version = "0.1.0"
-source = "git+https://github.com/Smithplates/smithplates-codegen-core.git?rev=0cc189d6f49ed6ccd8eae0b18d05c69557b0b85e#0cc189d6f49ed6ccd8eae0b18d05c69557b0b85e"
+source = "git+https://github.com/Smithplates/smithplates-codegen-core.git?rev=3d955405696fbe6bf91b0c63d414b62a9dff4c22#3d955405696fbe6bf91b0c63d414b62a9dff4c22"
 dependencies = [
  "askama",
  "askama_parser",

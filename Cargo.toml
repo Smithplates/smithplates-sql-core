@@ -22,7 +22,7 @@ repository.workspace = true
 description = "Smithy SQL schema extraction, query planning and migrations"
 
 [dependencies]
-smithplates-codegen-core = { git = "https://github.com/Smithplates/smithplates-codegen-core.git", rev = "0cc189d6f49ed6ccd8eae0b18d05c69557b0b85e" }
+smithplates-codegen-core = { git = "https://github.com/Smithplates/smithplates-codegen-core.git", rev = "3d955405696fbe6bf91b0c63d414b62a9dff4c22" }
 smithplates-sql-traits = { path = "traits", version = "0.1.0" }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["arbitrary_precision", "preserve_order"] }
