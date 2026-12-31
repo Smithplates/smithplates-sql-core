@@ -1,0 +1,34 @@
+[workspace]
+members = ["traits"]
+resolver = "3"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.101"
+license = "MIT"
+repository = "https://github.com/Smithplates/smithplates-sql-core"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[package]
+name = "smithplates-sql-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Smithy SQL schema extraction, query planning and migrations"
+
+[dependencies]
+smithplates-codegen-core = { git = "https://github.com/Smithplates/smithplates-codegen-core.git", rev = "04f21b26d62fc2afb1b004db53d2ec7bda6b12f9" }
+smithplates-sql-traits = { path = "traits", version = "0.1.0" }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["arbitrary_precision", "preserve_order"] }
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints]
+workspace = true

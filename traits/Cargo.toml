@@ -1,0 +1,15 @@
+[package]
+name = "smithplates-sql-traits"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Smithy SQL models and supplemental trait validation"
+include = ["src/", "models/", "tests/"]
+
+[dependencies]
+serde_json = "1"
+
+[lints]
+workspace = true
