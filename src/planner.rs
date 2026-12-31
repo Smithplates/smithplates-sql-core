@@ -392,11 +392,6 @@ impl<'a> Schema<'a> {
             {
                 continue;
             }
-            if language == "rust" && services.len() > 1 {
-                return Err(
-                    "bundled Rust client requires exactly one selected service per output".into(),
-                );
-            }
             let models = model::reachable(model, &services)?;
             let aliases = aliases(model, &services, &models)?;
             let artifacts = deck::compose(target, entry, capabilities)?;

@@ -178,29 +178,12 @@ fn language_key(language: &mut Language<'_>, path: &str, key: &str, value: &mut 
     {
         return true;
     }
-    if key == "templateSourcesDirectory" && matches!(id, "typescript" | "rust") {
-        return template_sources(language, path, key, value);
-    }
     language.context::<Policy>().is_some_and(|policy| {
         policy
             .entries
             .iter()
             .any(|entry| entry.language != id && (entry.exclusive_language_keys)().contains(&key))
     })
-}
-
-fn template_sources(language: &mut Language<'_>, path: &str, key: &str, value: &Value) -> bool {
-    if !language.external() {
-        language.errors.push(format!(
-            "{path}.{key} requires `enableExternalTemplates` to be true"
-        ));
-    }
-    if value.as_str().is_none_or(|s| s.trim().is_empty()) {
-        language
-            .errors
-            .push(format!("{path}.{key} requires a nonempty path"));
-    }
-    true
 }
 
 fn language_finish(language: &mut Language<'_>, path: &str, config: &mut Value) {
@@ -288,10 +271,6 @@ impl Telemetry {
     }
 }
 
-fn legacy_bundled(id: &str) -> bool {
-    matches!(id.to_ascii_lowercase().as_str(), "typescript" | "rust")
-}
-
 fn templates(
     language: &mut Language<'_>,
     path: &str,
@@ -303,7 +282,6 @@ fn templates(
     let default = format!("classpath:{}/src/{feature}", language.id);
     let provider_policy_required = policy.is_none()
         && smithplates_codegen_core::strategy::LANGUAGES.contains(&language.id)
-        && !legacy_bundled(language.id)
         && target["templateDirectory"]
             .as_str()
             .is_none_or(|root| root.starts_with("classpath:"));
@@ -318,7 +296,7 @@ fn templates(
         // Replacement decks supply their own defaults and variants.
         return available && root.trim_end_matches('/') == default;
     }
-    let bundled = legacy_bundled(language.id) || available;
+    let bundled = available;
     if !bundled {
         language.errors.push(format!(
             "{path} requires `templateDirectory` because bundled templates are not available for '{}'; supported bundled languages: {}",
@@ -477,13 +455,6 @@ fn sql(language: &mut Language<'_>, path: &str, sql: &mut Value) {
         }
     }
     language.outputs(path, sql, &[], |_, _, _| {});
-    if matches!(
-        language.id.to_ascii_lowercase().as_str(),
-        "typescript" | "rust"
-    ) && sql["rootNamespace"].is_null()
-    {
-        sql["rootNamespace"] = "generated".into();
-    }
 }
 
 #[cfg(test)]
@@ -548,26 +519,20 @@ mod tests {
 
     #[test]
     fn generic_normalize_requires_provider_policy_for_bundled_languages() {
-        let language = smithplates_codegen_core::strategy::LANGUAGES
-            .iter()
-            .copied()
-            .find(|id| !legacy_bundled(id))
-            .unwrap();
-        let mut languages = serde_json::Map::new();
-        languages.insert(
-            language.to_owned(),
-            json!({"sql": {"outputs": [{"sourceOutputDir":"src","testOutputDir":"tests"}]}}),
-        );
-        let config = Value::Object(languages);
-        for error in [
-            normalize(&config).unwrap_err(),
-            normalize_with_policy(&config, Policy::new()).unwrap_err(),
-        ] {
-            assert!(
-                error.contains("requires provider settings policy"),
-                "{error}"
-            );
-            assert!(!error.contains("supported bundled languages"), "{error}");
+        for &language in smithplates_codegen_core::strategy::LANGUAGES {
+            let config = json!({(language): {
+                "sql": {"outputs": [{"sourceOutputDir":"src","testOutputDir":"tests"}]}
+            }});
+            for error in [
+                normalize(&config).unwrap_err(),
+                normalize_with_policy(&config, Policy::new()).unwrap_err(),
+            ] {
+                assert!(
+                    error.contains("requires provider settings policy"),
+                    "{error}"
+                );
+                assert!(!error.contains("supported bundled languages"), "{error}");
+            }
         }
     }
 }

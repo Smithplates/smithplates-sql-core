@@ -70,7 +70,7 @@ fn run<B: Backend>(
     let generate = || {
         let strategy = Strategy::configured(
             language,
-            matches!(language, "typescript" | "rust") || B::uses_bundled_strategy(settings),
+            B::uses_bundled_strategy(settings),
             settings["enableExternalTemplates"] == true,
             &[&settings["sql"]],
             root,
