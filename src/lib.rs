@@ -66,7 +66,14 @@ fn run<B: Backend>(
     })?;
     let mut result = Generation::default();
     let generate = || {
-        let strategy = Strategy::configured(language, settings, root)?;
+        let strategy = Strategy::configured(
+            language,
+            matches!(language, "python" | "typescript" | "rust")
+                || (language == "java" && settings::java_entities(settings)),
+            settings["enableExternalTemplates"] == true,
+            &[&settings["sql"]],
+            root,
+        )?;
         let schema = planner::Schema::extract(&model, &settings["sql"], root, &mut result)?;
         let target = planner::Target {
             language,

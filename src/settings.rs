@@ -1,8 +1,17 @@
 //! Compose the shared HTTP settings decoder with SQL-specific validation.
 use serde_json::Value;
+pub use smithplates_codegen_core::settings::instrumented;
 use smithplates_codegen_core::settings::{self, Field::*, Language, Sql};
-pub use smithplates_codegen_core::settings::{instrumented, java_entities};
 use std::path::Path;
+
+/// Java was previously a custom language. Filesystem replacement decks
+/// retain their own base configuration and namespace defaults.
+pub fn java_entities(settings: &Value) -> bool {
+    settings["sql"].is_object()
+        && settings["sql"]["templateDirectory"]
+            .as_str()
+            .is_none_or(|dir| dir.starts_with("classpath:"))
+}
 
 const DIALECTS: [&str; 2] = ["sqlite", "postgres"];
 
@@ -70,6 +79,14 @@ fn sql(language: &mut Language<'_>, path: &str, sql: &mut Value) {
         ],
     );
     let bundled = language.templates(path, sql, "db");
+    if language.id == "java"
+        && sql["rootNamespace"].is_null()
+        && sql["templateDirectory"]
+            .as_str()
+            .is_none_or(|dir| dir.starts_with("classpath:"))
+    {
+        sql["rootNamespace"] = "generated".into();
+    }
     if let Some(fields) = sql["migrationEngine"].as_object() {
         let path = format!("{path}.migrationEngine");
         if language.id != "python" {
