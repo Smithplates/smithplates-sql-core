@@ -1,5 +1,6 @@
 use super::{fk, id, model, table};
-use crate::{Generation, planner::Schema};
+use crate::test_support::TestBackend;
+use crate::{Capabilities, Generation, planner::Schema};
 use serde_json::{Value, json};
 use std::{fs, path::Path};
 
@@ -8,7 +9,7 @@ const SQLITE: &str = "changes/sqlite/v0000000002_model_diff.sql";
 const POSTGRES: &str = "changes/postgres/v0000000002_model_diff.sql";
 
 fn settings() -> Value {
-    json!({"python":{"sql":{
+    json!({"test":{"sql":{
         "outputs":[{"sourceOutputDir":"src","testOutputDir":"tests"}],
         "sqlite":{"enable":true,"migrationLocation":"schema/sqlite"},
         "postgres":{"enable":true,"migrationLocation":"schema/postgres"},
@@ -26,10 +27,16 @@ fn baseline() -> Value {
 fn run(old: &Value, current: &Value, config: &Value) -> Result<Generation, String> {
     let root = tempfile::tempdir().unwrap();
     fs::write(root.path().join("old.json"), old.to_string()).unwrap();
-    let config = crate::settings::normalize(config)?;
+    let config = crate::settings::normalize_for::<TestBackend>(config)?;
     let current = crate::model::normalize(current)?;
     let mut files = Generation::default();
-    Schema::extract(&current, &config["python"]["sql"], root.path(), &mut files)?;
+    Schema::extract_with_capabilities(
+        &current,
+        &config["test"]["sql"],
+        root.path(),
+        &mut files,
+        Capabilities::for_backend::<TestBackend>(),
+    )?;
     Ok(files)
 }
 
@@ -40,8 +47,8 @@ fn text<'a>(files: &'a Generation, name: &str) -> &'a str {
 #[test]
 fn snapshot_collision_precedes_a_missing_baseline() {
     let mut config = settings();
-    config["python"]["sql"]["postgres"]["migrationLocation"] = json!("schema/sqlite");
-    config["python"]["sql"]["migrationDiff"]["baseline"] = json!("missing.json");
+    config["test"]["sql"]["postgres"]["migrationLocation"] = json!("schema/sqlite");
+    config["test"]["sql"]["migrationDiff"]["baseline"] = json!("missing.json");
     let mut current = baseline();
     current["shapes"]["app#Item"]["members"]["id"]["traits"]["smithplates.codegen.sql#sqlAutoIncrement"] =
         json!({});
@@ -91,7 +98,7 @@ fn forward_sql_reuses_types_and_orders_columns_indexes_tables_and_constraints() 
         assert_eq!(script.contains("ALTER TABLE children"), path == POSTGRES);
     }
     let mut disabled = settings();
-    disabled["python"]["sql"]
+    disabled["test"]["sql"]
         .as_object_mut()
         .unwrap()
         .remove("migrationDiff");
@@ -209,12 +216,18 @@ fn one_failed_dialect_prevents_both_snapshots_and_the_manual_script() {
     item["traits"][TRAIT] = json!({
         "version":2,"tables":["app#Item"],"sqlite":{"up":"ALTER TABLE items DROP COLUMN label;"}
     });
-    let config = crate::settings::normalize(&settings()).unwrap();
+    let config = crate::settings::normalize_for::<TestBackend>(&settings()).unwrap();
     let current = crate::model::normalize(&current).unwrap();
     let mut files = Generation::default();
-    let error = Schema::extract(&current, &config["python"]["sql"], root.path(), &mut files)
-        .err()
-        .unwrap();
+    let error = Schema::extract_with_capabilities(
+        &current,
+        &config["test"]["sql"],
+        root.path(),
+        &mut files,
+        Capabilities::for_backend::<TestBackend>(),
+    )
+    .err()
+    .unwrap();
     assert!(error.contains("postgres: app#Item$label"), "{error}");
     assert!(files.artifacts.is_empty());
     assert!(!root.path().join("changes").exists());
@@ -240,7 +253,12 @@ fn direct_diff_rejects_malformed_and_duplicate_manual_revisions() {
     let run = |current: &Value| {
         crate::ddl::Schema::extract(current)
             .unwrap()
-            .incremental(current, &config["python"]["sql"], root.path())
+            .incremental_with_capabilities(
+                current,
+                &config["test"]["sql"],
+                root.path(),
+                Capabilities::for_backend::<TestBackend>(),
+            )
             .unwrap_err()
     };
     let mut current = model(json!({"app#Drop":{"type":"structure","traits":{TRAIT:{
@@ -349,7 +367,7 @@ fn union_payloads_preserve_sparse_json_until_a_reviewed_upgrade() {
         json!({"type":"union","members":{"schedule":{"target":"app#Times"}}});
     old["shapes"]["app#Times"] = json!({"type":"list","member":{"target":"smithy.api#Timestamp"}});
     let mut config = settings();
-    config["python"]["sql"]["migrationEngine"] = json!({"enabled":true});
+    config["test"]["sql"]["migrationEngine"] = json!({"enabled":true});
     for path in [
         "/shapes/app#Times",
         "/shapes/app#Action/members/schedule",
@@ -398,7 +416,7 @@ fn legacy_uuid_conflicts_keep_varchar_and_referenced_text_until_migrated() {
         2
     );
     let mut strict = settings();
-    strict["python"]["sql"]["migrationDiff"]["baselineStorage"] = "current".into();
+    strict["test"]["sql"]["migrationDiff"]["baselineStorage"] = "current".into();
     let error = run(&old, &unchanged, &strict).unwrap_err();
     assert!(error.contains("baseline \"old.json\""), "{error}");
     assert!(error.contains("conflicts with @sqlVarchar"), "{error}");
@@ -448,7 +466,7 @@ fn chained_uuid_diff_uses_the_storage_rules_that_produced_the_snapshot() {
     let mut config = settings();
     let legacy = crate::ddl::Schema::extract_for(&old, crate::ddl::schema::Revision::Legacy)
         .unwrap()
-        .migrations(&config["python"]["sql"])
+        .migrations(&config["test"]["sql"])
         .unwrap();
     assert!(
         legacy[0]
@@ -481,13 +499,13 @@ fn chained_uuid_diff_uses_the_storage_rules_that_produced_the_snapshot() {
 
     // Even without a length trait, legacy Leaf used TEXT. A current snapshot
     // of the very same AST already uses UUID.
-    config["python"]["sql"]["migrationDiff"]["baselineStorage"] = "legacy".into();
+    config["test"]["sql"]["migrationDiff"]["baselineStorage"] = "legacy".into();
     assert!(
         run(&current, &current, &config)
             .unwrap_err()
             .contains("app#Leaf$id: column type")
     );
-    config["python"]["sql"]["migrationDiff"]["baselineStorage"] = "current".into();
+    config["test"]["sql"]["migrationDiff"]["baselineStorage"] = "current".into();
     for baseline in [&old, &current] {
         let files = run(baseline, &current, &config).unwrap();
         assert_eq!(files.artifacts.len(), 2);
@@ -576,7 +594,7 @@ fn postgres_enum_labels_have_a_byte_limit() {
         "{err}"
     );
     let mut sqlite = settings();
-    sqlite["python"]["sql"]["postgres"]["enable"] = json!(false);
+    sqlite["test"]["sql"]["postgres"]["enable"] = json!(false);
     assert!(text(&run(&old, &current, &sqlite).unwrap(), SQLITE).contains("CHECK(status IN"));
 }
 
@@ -664,7 +682,7 @@ fn compare_resolved_index_names_and_match_unquoted_foreign_keys() {
 fn only_postgres_reserves_implicit_names_limits_and_enum_types() {
     let old = baseline();
     let mut sqlite = settings();
-    sqlite["python"]["sql"]["postgres"]["enable"] = json!(false);
+    sqlite["test"]["sql"]["postgres"]["enable"] = json!(false);
     for name in ["items_pkey".to_owned(), "x".repeat(64)] {
         let mut current = old.clone();
         current["shapes"]["app#Item"]["members"]["label"]["traits"] =
@@ -718,8 +736,8 @@ fn other_languages_cannot_publish_snapshots_in_upgrade_directories() {
         "postgres":{"enable":true,"migrationLocation":"changes/sqlite"},
         "outputs":[{"sourceOutputDir":"src","testOutputDir":"tests"}]
     }});
-    config["python"]["sql"]["postgres"]["enable"] = json!(false);
-    let err = crate::settings::normalize(&config).unwrap_err();
+    config["test"]["sql"]["postgres"]["enable"] = json!(false);
+    let err = crate::settings::normalize_for::<TestBackend>(&config).unwrap_err();
     assert!(
         err.contains("separate from custom.sql.postgres.migrationLocation"),
         "{err}"
@@ -734,19 +752,19 @@ fn conflicting_paths_are_checked_across_enabled_languages_and_dialects() {
         "sqlite":{"enable":true,"migrationLocation":"other"},
         "outputs":[{"sourceOutputDir":"src","testOutputDir":"tests"}]
     }});
-    let error = crate::settings::normalize(&config).unwrap_err();
+    let error = crate::settings::normalize_for::<TestBackend>(&config).unwrap_err();
     for part in [
         "conflicting sqlite migrationLocation",
-        "python=schema/sqlite",
+        "test=schema/sqlite",
         "custom=other",
     ] {
         assert!(error.contains(part), "{error}");
     }
     config["custom"]["sql"]["sqlite"]["enable"] = false.into();
-    crate::settings::normalize(&config).unwrap();
+    crate::settings::normalize_for::<TestBackend>(&config).unwrap();
 
     let mut config = settings();
-    config["python"]["sql"]["postgres"]["migrationLocation"] = "schema/sqlite".into();
+    config["test"]["sql"]["postgres"]["migrationLocation"] = "schema/sqlite".into();
     let mut current = baseline();
     current["shapes"]["app#Item"]["members"]["id"]["traits"]["smithplates.codegen.sql#sqlAutoIncrement"] =
         json!({});
@@ -779,11 +797,75 @@ fn no_delta_for_unrelated_changes_and_no_fallback_for_bad_baseline() {
         ("unknown", json!(false)),
     ] {
         let mut config = settings();
-        config["python"]["sql"]["migrationDiff"][field] = invalid;
-        let err = crate::settings::normalize(&config).unwrap_err();
-        assert!(
-            err.contains("smithplates.python.sql.migrationDiff"),
-            "{err}"
-        );
+        config["test"]["sql"]["migrationDiff"][field] = invalid;
+        let err = crate::settings::normalize_for::<TestBackend>(&config).unwrap_err();
+        assert!(err.contains("smithplates.test.sql.migrationDiff"), "{err}");
     }
+}
+
+#[test]
+fn generic_extract_and_extract_with_preserve_forward_migrations() {
+    let old = baseline();
+    let mut current = old.clone();
+    current["shapes"]["app#Item"]["members"]["note"] = json!({"target":"smithy.api#String"});
+    let root = tempfile::tempdir().unwrap();
+    fs::write(root.path().join("old.json"), old.to_string()).unwrap();
+    let config = crate::settings::normalize_for::<TestBackend>(&settings()).unwrap();
+    let current = crate::model::normalize(&current).unwrap();
+    for extract_with in [false, true] {
+        let mut files = Generation::default();
+        if extract_with {
+            Schema::extract_with(
+                &current,
+                &config["test"]["sql"],
+                root.path(),
+                &mut files,
+                crate::model::normalize,
+            )
+            .unwrap();
+        } else {
+            Schema::extract(&current, &config["test"]["sql"], root.path(), &mut files).unwrap();
+        }
+        assert!(files.artifacts.contains_key(Path::new(SQLITE)));
+        assert!(files.artifacts.contains_key(Path::new(POSTGRES)));
+    }
+
+    let mut missing = settings();
+    missing["test"]["sql"]["migrationDiff"]["baseline"] = json!("missing.json");
+    let config = crate::settings::normalize_for::<TestBackend>(&missing).unwrap();
+    let mut files = Generation::default();
+    let error = Schema::extract(&current, &config["test"]["sql"], root.path(), &mut files)
+        .err()
+        .unwrap();
+    assert!(
+        error.contains("sql.migrationDiff baseline \"missing.json\""),
+        "{error}"
+    );
+}
+
+#[test]
+fn provider_location_checks_run_on_normalized_feature_keys_with_other_errors() {
+    let config = json!({
+        "test":{"SQL":{
+            "outputs":[{"sourceOutputDir":"src","testOutputDir":"tests"}],
+            "sqlite":{"enable":true,"migrationLocation":"schema/sqlite"},
+            "migrationDiff":{"baseline":"old.json","outputDirectory":"schema/sqlite","version":1}
+        }},
+        "custom":{"sql":{
+            "templateDirectory":"classpath:custom/db",
+            "sqlite":{"enable":true,"migrationLocation":"schema/sqlite"},
+            "outputs":[{"sourceOutputDir":"src","testOutputDir":"tests"}]
+        }}
+    });
+    let error = crate::settings::normalize_for::<TestBackend>(&config).unwrap_err();
+    assert!(
+        error.contains("smithplates.test.sql.migrationDiff: version must be an Integer >= 2"),
+        "{error}"
+    );
+    assert!(
+        error.contains(
+            "smithplates.test.sql.migrationDiff.outputDirectory must be separate from custom.sql.sqlite.migrationLocation"
+        ),
+        "{error}"
+    );
 }

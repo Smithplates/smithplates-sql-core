@@ -9,6 +9,8 @@ pub mod model;
 pub mod planner;
 pub mod settings;
 pub mod sql_ir;
+#[cfg(test)]
+mod test_support;
 pub use planner::{Backend, Capabilities, Output};
 pub use smithplates_codegen_core::{
     Diagnostic, Generation, Lookup, Strategy, View, name, namespace, neutral,
@@ -68,13 +70,19 @@ fn run<B: Backend>(
     let generate = || {
         let strategy = Strategy::configured(
             language,
-            matches!(language, "python" | "typescript" | "rust")
-                || B::uses_bundled_strategy(settings),
+            matches!(language, "typescript" | "rust") || B::uses_bundled_strategy(settings),
             settings["enableExternalTemplates"] == true,
             &[&settings["sql"]],
             root,
         )?;
-        let schema = planner::Schema::extract(&model, &settings["sql"], root, &mut result)?;
+        let capabilities = planner::Capabilities::for_backend::<B>();
+        let schema = planner::Schema::extract_with_capabilities(
+            &model,
+            &settings["sql"],
+            root,
+            &mut result,
+            capabilities,
+        )?;
         let target = planner::Target {
             language,
             settings,
@@ -87,7 +95,7 @@ fn run<B: Backend>(
         let mut backend = B::default();
         schema.render(
             &target,
-            planner::Capabilities::for_backend::<B>(),
+            capabilities,
             &mut result,
             &mut inspect,
             |output, result, inspect| backend.render(output, result, inspect),

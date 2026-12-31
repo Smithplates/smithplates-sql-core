@@ -2,7 +2,7 @@
 mod changes;
 
 use super::{Dialect, Schema};
-use crate::{deck, model};
+use crate::{Capabilities, deck, model};
 use changes::Changes;
 use serde::Deserialize;
 use serde_json::Value;
@@ -99,6 +99,23 @@ impl Schema<'_> {
         self.incremental_with(model, sql, root, model::normalize)
     }
 
+    /// Compare using provider capabilities for baseline error identity.
+    pub fn incremental_with_capabilities(
+        &self,
+        model: &Value,
+        sql: &Value,
+        root: &Path,
+        capabilities: Capabilities,
+    ) -> Result<Vec<(String, String)>, String> {
+        self.incremental_with_capabilities_normalize(
+            model,
+            sql,
+            root,
+            model::normalize,
+            capabilities,
+        )
+    }
+
     pub(crate) fn incremental_with(
         &self,
         model: &Value,
@@ -106,13 +123,26 @@ impl Schema<'_> {
         root: &Path,
         normalize: fn(&Value) -> Result<Value, String>,
     ) -> Result<Vec<(String, String)>, String> {
+        self.incremental_with_capabilities_normalize(
+            model,
+            sql,
+            root,
+            normalize,
+            Capabilities::default(),
+        )
+    }
+
+    pub(crate) fn incremental_with_capabilities_normalize(
+        &self,
+        model: &Value,
+        sql: &Value,
+        root: &Path,
+        normalize: fn(&Value) -> Result<Value, String>,
+        capabilities: Capabilities,
+    ) -> Result<Vec<(String, String)>, String> {
         let config = Config::parse(sql)?;
-        let baseline_error = |e| {
-            format!(
-                "python.sql.migrationDiff baseline {:?}: {e}",
-                config.baseline
-            )
-        };
+        let label = capabilities.migration_diff_label();
+        let baseline_error = |e| format!("{label} baseline {:?}: {e}", config.baseline);
         let baseline = config.load(root, normalize).map_err(baseline_error)?;
         let old =
             Schema::extract_for(&baseline, config.baseline_storage).map_err(baseline_error)?;
