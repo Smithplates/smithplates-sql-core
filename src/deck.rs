@@ -3,21 +3,15 @@ use crate::{planner::Target, settings};
 use serde_json::Value;
 pub use smithplates_codegen_core::deck::*;
 
-/// A generic template cannot replace the table context of a bundled entity job.
-pub fn check_override(artifact: &Artifact, original: &Artifact) -> Result<(), String> {
-    if artifact.id != original.id
-        && original.id == "java.sql.entity"
-        && matches!(original.source, Source::Bundled)
-    {
-        return Err(format!(
-            "{}: overriding java.sql.entity is unsupported; entity jobs require a table context",
-            artifact.id
-        ));
-    }
-    Ok(())
+pub fn compose(context: &Target<'_>, entry: &Value) -> Result<Vec<Artifact>, String> {
+    compose_with(context, entry, |_, _| Ok(()))
 }
 
-pub fn compose(context: &Target<'_>, entry: &Value) -> Result<Vec<Artifact>, String> {
+pub fn compose_with(
+    context: &Target<'_>,
+    entry: &Value,
+    check_override: fn(&Artifact, &Artifact) -> Result<(), String>,
+) -> Result<Vec<Artifact>, String> {
     let Target {
         language,
         settings,

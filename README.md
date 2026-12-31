@@ -53,8 +53,13 @@ Discard the tree on error. Publish only after all outputs succeed.
 
 Language providers implement `Backend` and call `generate::<B>` or
 `inspect::<B>`. Each active `Output` carries both schemas, the output plan
-and its artifacts. These Rust interfaces are under development; pin
-compatible revisions of the core and providers together.
+and its artifacts. `Backend` hooks own provider policy: bundled template
+availability, default root namespaces, bundled/external strategy selection,
+service-less output eligibility, bundled override checks and the CLI program
+name. Use `settings::normalize_for::<B>` for one provider or
+`settings::normalize_with_policy` to combine provider policies. These Rust
+interfaces are under development; pin compatible revisions of the core and
+providers together.
 
 ## Forward migrations
 

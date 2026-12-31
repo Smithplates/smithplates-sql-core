@@ -48,7 +48,7 @@ fn run<B: Backend>(
     root: &Path,
     mut inspect: planner::Inspection<'_>,
 ) -> Result<Generation, Diagnostic> {
-    let config = settings::normalize(config).map_err(|message| Diagnostic {
+    let config = settings::normalize_for::<B>(config).map_err(|message| Diagnostic {
         stage: "settings",
         message,
     })?;
@@ -69,7 +69,7 @@ fn run<B: Backend>(
         let strategy = Strategy::configured(
             language,
             matches!(language, "python" | "typescript" | "rust")
-                || (language == "java" && settings::java_entities(settings)),
+                || B::uses_bundled_strategy(settings),
             settings["enableExternalTemplates"] == true,
             &[&settings["sql"]],
             root,
@@ -85,7 +85,7 @@ fn run<B: Backend>(
             protection: None,
         };
         let mut backend = B::default();
-        schema.render(
+        schema.render_with::<B>(
             &target,
             &mut result,
             &mut inspect,

@@ -1,5 +1,5 @@
 //! Validate and plan all tables and queries before applying service filters.
-use crate::{Generation, Lookup, Strategy, ddl, deck, model, settings, sql_ir};
+use crate::{Generation, Lookup, Strategy, ddl, deck, model, sql_ir};
 use serde_json::Value;
 use smithplates_codegen_core::external::Protection;
 pub use smithplates_codegen_core::planner::{Inspection, Plan};
@@ -18,6 +18,40 @@ pub trait Backend: Default {
     ) -> Result<(), String>;
     /// Run checks that depend on the complete tree, including other providers.
     fn finish(&self, _result: &Generation) -> Result<(), String> {
+        Ok(())
+    }
+
+    /// Executable name reported by the projected JSON CLI.
+    fn program_name() -> String {
+        format!("smithplates-sql-{}", Self::LANGUAGE)
+    }
+
+    /// Whether this provider ships the bundled template deck for a SQL feature.
+    fn bundled_template(_feature: &str) -> bool {
+        false
+    }
+
+    /// Default `rootNamespace` for a SQL target, if any.
+    fn default_root_namespace(_sql: &Value) -> Option<&'static str> {
+        None
+    }
+
+    /// Whether an output entry without matching services may still render.
+    fn allows_service_less_output(_settings: &Value) -> bool {
+        false
+    }
+
+    /// Whether to load strategy settings from bundled configuration instead of
+    /// a replacement template deck's `base_config.json`.
+    fn uses_bundled_strategy(_settings: &Value) -> bool {
+        false
+    }
+
+    /// Reject unsupported overrides of bundled output artifacts.
+    fn check_override(
+        _artifact: &deck::Artifact,
+        _original: &deck::Artifact,
+    ) -> Result<(), String> {
         Ok(())
     }
 }
@@ -110,6 +144,36 @@ impl<'a> Schema<'a> {
         target: &Target<'_>,
         result: &mut Generation,
         inspect: &mut Inspection<'_>,
+        render: impl FnMut(Output<'_>, &mut Generation, &mut Inspection<'_>) -> Result<(), String>,
+    ) -> Result<(), String> {
+        self.render_with_capabilities(target, result, inspect, |_| false, |_, _| Ok(()), render)
+    }
+
+    /// Render with provider capabilities from `B`.
+    pub fn render_with<B: Backend>(
+        &self,
+        target: &Target<'_>,
+        result: &mut Generation,
+        inspect: &mut Inspection<'_>,
+        render: impl FnMut(Output<'_>, &mut Generation, &mut Inspection<'_>) -> Result<(), String>,
+    ) -> Result<(), String> {
+        self.render_with_capabilities(
+            target,
+            result,
+            inspect,
+            B::allows_service_less_output,
+            B::check_override,
+            render,
+        )
+    }
+
+    fn render_with_capabilities(
+        &self,
+        target: &Target<'_>,
+        result: &mut Generation,
+        inspect: &mut Inspection<'_>,
+        allows_service_less_output: fn(&Value) -> bool,
+        check_override: fn(&deck::Artifact, &deck::Artifact) -> Result<(), String>,
         mut render: impl FnMut(Output<'_>, &mut Generation, &mut Inspection<'_>) -> Result<(), String>,
     ) -> Result<(), String> {
         let Target {
@@ -129,8 +193,7 @@ impl<'a> Schema<'a> {
             .enumerate()
         {
             let services = model::select(model, &self.available, entry);
-            let allow_without_service = language == "java"
-                && settings::java_entities(settings)
+            let allow_without_service = allows_service_less_output(settings)
                 && model::selector(entry, "services").is_empty();
             let path = format!("{language}.sql.outputs[{index}]");
             if !allow_without_service
@@ -145,7 +208,7 @@ impl<'a> Schema<'a> {
             }
             let models = model::reachable(model, &services)?;
             let aliases = aliases(model, &services, &models)?;
-            let artifacts = deck::compose(target, entry)?;
+            let artifacts = deck::compose_with(target, entry, check_override)?;
             if services.is_empty() && !allow_without_service {
                 continue;
             }

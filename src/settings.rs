@@ -1,15 +1,42 @@
 //! SQL settings validation and composition.
+use crate::Backend;
 use serde_json::{Value, json};
 use smithplates_codegen_core::settings::{self, Feature, Field, Language, LanguageRules};
 use std::path::Path;
 
-/// Java was previously a custom language. Filesystem replacement decks
-/// retain their own base configuration and namespace defaults.
-pub fn java_entities(settings: &Value) -> bool {
-    settings["sql"].is_object()
-        && settings["sql"]["templateDirectory"]
-            .as_str()
-            .is_none_or(|dir| dir.starts_with("classpath:"))
+#[derive(Clone, Copy)]
+struct PolicyEntry {
+    language: &'static str,
+    bundled_template: fn(&str) -> bool,
+    default_root_namespace: fn(&Value) -> Option<&'static str>,
+}
+
+/// Provider-specific settings policy for one or more SQL backends.
+#[derive(Clone, Default)]
+pub struct Policy {
+    entries: Vec<PolicyEntry>,
+}
+
+impl Policy {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn with_backend<B: Backend>(mut self) -> Self {
+        self.entries.push(PolicyEntry {
+            language: B::LANGUAGE,
+            bundled_template: B::bundled_template,
+            default_root_namespace: B::default_root_namespace,
+        });
+        self
+    }
+
+    fn for_language(&self, language: &str) -> Option<PolicyEntry> {
+        self.entries
+            .iter()
+            .find(|entry| entry.language == language)
+            .copied()
+    }
 }
 
 const DIALECTS: [&str; 2] = ["sqlite", "postgres"];
@@ -41,8 +68,20 @@ pub const RULES: LanguageRules = LanguageRules {
     )],
 };
 
+/// Normalize settings with generic rules only.
 pub fn normalize(settings: &Value) -> Result<Value, String> {
     settings::normalize_with(settings, FEATURES, &RULES)
+}
+
+/// Normalize settings with provider capabilities from `B`.
+pub fn normalize_for<B: Backend>(settings: &Value) -> Result<Value, String> {
+    normalize_with_policy(settings, Policy::new().with_backend::<B>())
+}
+
+/// Normalize settings with a combined provider policy.
+pub fn normalize_with_policy(settings: &Value, policy: Policy) -> Result<Value, String> {
+    let mut policy = policy;
+    settings::normalize_with_context(settings, FEATURES, &RULES, &mut policy)
 }
 
 /// `settings` is one language block. Missing targets never need helpers.
@@ -163,26 +202,30 @@ fn exact_error(path: &str, key: &str, name: &str) -> String {
     format!("{path}.{key}: use `{name}` with a non-null object")
 }
 
-fn bundled(id: &str) -> bool {
-    id == "java"
-        || matches!(
-            id.to_ascii_lowercase().as_str(),
-            "python" | "typescript" | "rust"
-        )
-}
-
-fn templates(language: &mut Language<'_>, path: &str, target: &Value, feature: &str) -> bool {
+fn templates(
+    language: &mut Language<'_>,
+    path: &str,
+    target: &Value,
+    feature: &str,
+    policy: Option<PolicyEntry>,
+) -> bool {
     language.template_roots(path, target);
     let default = format!("classpath:{}/src/{feature}", language.id);
-    let available = language.id == "python" || (feature == "db" && language.id == "java");
+    let available =
+        language.id == "python" || policy.is_some_and(|policy| (policy.bundled_template)(feature));
     if let Some(root) = target["templateDirectory"].as_str() {
         // Replacement decks supply their own defaults and variants.
         return available && root.trim_end_matches('/') == default;
     }
-    if !bundled(language.id) {
+    let bundled = matches!(
+        language.id.to_ascii_lowercase().as_str(),
+        "python" | "typescript" | "rust"
+    ) || available;
+    if !bundled {
         language.errors.push(format!(
-            "{path} requires `templateDirectory` because bundled templates are not available for '{}'; supported bundled languages: java, python, rust, typescript",
-            language.id
+            "{path} requires `templateDirectory` because bundled templates are not available for '{}'; supported bundled languages: {}",
+            language.id,
+            smithplates_codegen_core::strategy::LANGUAGES.join(", ")
         ));
     } else if !available {
         language.errors.push(format!(
@@ -246,14 +289,15 @@ fn sql(language: &mut Language<'_>, path: &str, sql: &mut Value) {
             ("openTelemetry", Field::PROVIDER),
         ],
     );
-    let bundled = templates(language, path, sql, "db");
-    if language.id == "java"
-        && sql["rootNamespace"].is_null()
-        && sql["templateDirectory"]
-            .as_str()
-            .is_none_or(|dir| dir.starts_with("classpath:"))
+    let id = language.id;
+    let policy = language
+        .context::<Policy>()
+        .and_then(|policy| policy.for_language(id));
+    let bundled = templates(language, path, sql, "db", policy);
+    if sql["rootNamespace"].is_null()
+        && let Some(default) = policy.and_then(|policy| (policy.default_root_namespace)(sql))
     {
-        sql["rootNamespace"] = "generated".into();
+        sql["rootNamespace"] = default.into();
     }
     if let Some(fields) = sql["migrationEngine"].as_object() {
         let path = format!("{path}.migrationEngine");
@@ -326,5 +370,56 @@ fn sql(language: &mut Language<'_>, path: &str, sql: &mut Value) {
     ) && sql["rootNamespace"].is_null()
     {
         sql["rootNamespace"] = "generated".into();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Generation, planner::Inspection};
+    use serde_json::json;
+
+    #[derive(Default)]
+    struct CustomBackend;
+
+    impl Backend for CustomBackend {
+        const LANGUAGE: &'static str = "custom";
+
+        fn asset(_key: &str) -> Option<&'static [u8]> {
+            None
+        }
+
+        fn render(
+            &mut self,
+            _output: crate::Output<'_>,
+            _result: &mut Generation,
+            _inspect: &mut Inspection<'_>,
+        ) -> Result<(), String> {
+            Ok(())
+        }
+
+        fn bundled_template(feature: &str) -> bool {
+            feature == "db"
+        }
+
+        fn default_root_namespace(_sql: &Value) -> Option<&'static str> {
+            Some("generated")
+        }
+    }
+
+    #[test]
+    fn backend_settings_hooks_apply_only_to_the_matching_language() {
+        let config = json!({
+            "custom": {"sql": {"outputs": [{"sourceOutputDir":"src","testOutputDir":"tests"}]}},
+            "python": {"sql": {"outputs": [{"sourceOutputDir":"src","testOutputDir":"tests"}]}}
+        });
+        let normalized = normalize_for::<CustomBackend>(&config).unwrap();
+        assert_eq!(normalized["custom"]["sql"]["rootNamespace"], "generated");
+        assert_eq!(normalized["python"]["sql"]["rootNamespace"], "generated");
+        let expected = format!(
+            "supported bundled languages: {}",
+            smithplates_codegen_core::strategy::LANGUAGES.join(", ")
+        );
+        assert!(normalize(&config).unwrap_err().contains(&expected));
     }
 }

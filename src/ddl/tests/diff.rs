@@ -729,7 +729,8 @@ fn other_languages_cannot_publish_snapshots_in_upgrade_directories() {
 #[test]
 fn conflicting_paths_are_checked_across_enabled_languages_and_dialects() {
     let mut config = settings();
-    config["java"] = json!({"sql":{
+    config["custom"] = json!({"sql":{
+        "templateDirectory":"classpath:custom/db",
         "sqlite":{"enable":true,"migrationLocation":"other"},
         "outputs":[{"sourceOutputDir":"src","testOutputDir":"tests"}]
     }});
@@ -737,11 +738,11 @@ fn conflicting_paths_are_checked_across_enabled_languages_and_dialects() {
     for part in [
         "conflicting sqlite migrationLocation",
         "python=schema/sqlite",
-        "java=other",
+        "custom=other",
     ] {
         assert!(error.contains(part), "{error}");
     }
-    config["java"]["sql"]["sqlite"]["enable"] = false.into();
+    config["custom"]["sql"]["sqlite"]["enable"] = false.into();
     crate::settings::normalize(&config).unwrap();
 
     let mut config = settings();
