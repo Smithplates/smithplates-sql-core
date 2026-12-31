@@ -57,9 +57,12 @@ and its artifacts. `Backend` hooks own provider policy: bundled template
 availability, default root namespaces, bundled/external strategy selection,
 service-less output eligibility, bundled override checks and the CLI program
 name. Use `settings::normalize_for::<B>` for one provider or
-`settings::normalize_with_policy` to combine provider policies. These Rust
-interfaces are under development; pin compatible revisions of the core and
-providers together.
+`settings::normalize_with_policy` to combine provider policies; generic
+`settings::normalize` rejects bundled languages that require provider policy.
+`Schema::render` and `deck::compose` require explicit
+`Capabilities::for_backend::<B>()` provider policy. These Rust interfaces are
+under development; pin compatible revisions of the core and providers
+together.
 
 ## Forward migrations
 

@@ -56,6 +56,37 @@ pub trait Backend: Default {
     }
 }
 
+/// Provider policy required when planning outputs and composing decks.
+#[derive(Clone, Copy)]
+pub struct Capabilities {
+    allows_service_less_output: fn(&Value) -> bool,
+    check_override: fn(&deck::Artifact, &deck::Artifact) -> Result<(), String>,
+}
+
+impl Capabilities {
+    /// Collect the required policy hooks from `B`.
+    pub fn for_backend<B: Backend>() -> Self {
+        Self {
+            allows_service_less_output: B::allows_service_less_output,
+            check_override: B::check_override,
+        }
+    }
+
+    /// Whether an output entry without matching services may still render.
+    pub fn allows_service_less_output(&self, settings: &Value) -> bool {
+        (self.allows_service_less_output)(settings)
+    }
+
+    /// Reject unsupported overrides of bundled output artifacts.
+    pub fn check_override(
+        &self,
+        artifact: &deck::Artifact,
+        original: &deck::Artifact,
+    ) -> Result<(), String> {
+        (self.check_override)(artifact, original)
+    }
+}
+
 /// One active SQL output with its complete physical schema and service queries.
 pub struct Output<'a> {
     pub plan: Plan<'a>,
@@ -139,41 +170,13 @@ impl<'a> Schema<'a> {
     }
 
     /// Services filter repository jobs. Entity output always sees every table.
+    /// Callers must supply provider policy through [`Capabilities::for_backend`].
     pub fn render(
         &self,
         target: &Target<'_>,
+        capabilities: Capabilities,
         result: &mut Generation,
         inspect: &mut Inspection<'_>,
-        render: impl FnMut(Output<'_>, &mut Generation, &mut Inspection<'_>) -> Result<(), String>,
-    ) -> Result<(), String> {
-        self.render_with_capabilities(target, result, inspect, |_| false, |_, _| Ok(()), render)
-    }
-
-    /// Render with provider capabilities from `B`.
-    pub fn render_with<B: Backend>(
-        &self,
-        target: &Target<'_>,
-        result: &mut Generation,
-        inspect: &mut Inspection<'_>,
-        render: impl FnMut(Output<'_>, &mut Generation, &mut Inspection<'_>) -> Result<(), String>,
-    ) -> Result<(), String> {
-        self.render_with_capabilities(
-            target,
-            result,
-            inspect,
-            B::allows_service_less_output,
-            B::check_override,
-            render,
-        )
-    }
-
-    fn render_with_capabilities(
-        &self,
-        target: &Target<'_>,
-        result: &mut Generation,
-        inspect: &mut Inspection<'_>,
-        allows_service_less_output: fn(&Value) -> bool,
-        check_override: fn(&deck::Artifact, &deck::Artifact) -> Result<(), String>,
         mut render: impl FnMut(Output<'_>, &mut Generation, &mut Inspection<'_>) -> Result<(), String>,
     ) -> Result<(), String> {
         let Target {
@@ -193,7 +196,7 @@ impl<'a> Schema<'a> {
             .enumerate()
         {
             let services = model::select(model, &self.available, entry);
-            let allow_without_service = allows_service_less_output(settings)
+            let allow_without_service = capabilities.allows_service_less_output(settings)
                 && model::selector(entry, "services").is_empty();
             let path = format!("{language}.sql.outputs[{index}]");
             if !allow_without_service
@@ -208,7 +211,7 @@ impl<'a> Schema<'a> {
             }
             let models = model::reachable(model, &services)?;
             let aliases = aliases(model, &services, &models)?;
-            let artifacts = deck::compose_with(target, entry, check_override)?;
+            let artifacts = deck::compose(target, entry, capabilities)?;
             if services.is_empty() && !allow_without_service {
                 continue;
             }

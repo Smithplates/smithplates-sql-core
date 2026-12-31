@@ -68,7 +68,9 @@ pub const RULES: LanguageRules = LanguageRules {
     )],
 };
 
-/// Normalize settings with generic rules only.
+/// Normalize settings with generic rules only. Bundled languages that need
+/// provider hooks for bundled or classpath templates are rejected; use
+/// [`normalize_for`] or [`normalize_with_policy`] instead.
 pub fn normalize(settings: &Value) -> Result<Value, String> {
     settings::normalize_with(settings, FEATURES, &RULES)
 }
@@ -202,6 +204,13 @@ fn exact_error(path: &str, key: &str, name: &str) -> String {
     format!("{path}.{key}: use `{name}` with a non-null object")
 }
 
+fn legacy_bundled(id: &str) -> bool {
+    matches!(
+        id.to_ascii_lowercase().as_str(),
+        "python" | "typescript" | "rust"
+    )
+}
+
 fn templates(
     language: &mut Language<'_>,
     path: &str,
@@ -211,16 +220,25 @@ fn templates(
 ) -> bool {
     language.template_roots(path, target);
     let default = format!("classpath:{}/src/{feature}", language.id);
+    let provider_policy_required = policy.is_none()
+        && smithplates_codegen_core::strategy::LANGUAGES.contains(&language.id)
+        && !legacy_bundled(language.id)
+        && target["templateDirectory"]
+            .as_str()
+            .is_none_or(|root| root.starts_with("classpath:"));
+    if provider_policy_required {
+        language.errors.push(format!(
+            "{path} requires provider settings policy for bundled or classpath templates; use settings::normalize_for::<B> or settings::normalize_with_policy"
+        ));
+        return false;
+    }
     let available =
         language.id == "python" || policy.is_some_and(|policy| (policy.bundled_template)(feature));
     if let Some(root) = target["templateDirectory"].as_str() {
         // Replacement decks supply their own defaults and variants.
         return available && root.trim_end_matches('/') == default;
     }
-    let bundled = matches!(
-        language.id.to_ascii_lowercase().as_str(),
-        "python" | "typescript" | "rust"
-    ) || available;
+    let bundled = legacy_bundled(language.id) || available;
     if !bundled {
         language.errors.push(format!(
             "{path} requires `templateDirectory` because bundled templates are not available for '{}'; supported bundled languages: {}",
@@ -416,10 +434,38 @@ mod tests {
         let normalized = normalize_for::<CustomBackend>(&config).unwrap();
         assert_eq!(normalized["custom"]["sql"]["rootNamespace"], "generated");
         assert_eq!(normalized["python"]["sql"]["rootNamespace"], "generated");
+        let combined =
+            normalize_with_policy(&config, Policy::new().with_backend::<CustomBackend>()).unwrap();
+        assert_eq!(combined, normalized);
         let expected = format!(
             "supported bundled languages: {}",
             smithplates_codegen_core::strategy::LANGUAGES.join(", ")
         );
         assert!(normalize(&config).unwrap_err().contains(&expected));
+    }
+
+    #[test]
+    fn generic_normalize_requires_provider_policy_for_bundled_languages() {
+        let language = smithplates_codegen_core::strategy::LANGUAGES
+            .iter()
+            .copied()
+            .find(|id| !legacy_bundled(id))
+            .unwrap();
+        let mut languages = serde_json::Map::new();
+        languages.insert(
+            language.to_owned(),
+            json!({"sql": {"outputs": [{"sourceOutputDir":"src","testOutputDir":"tests"}]}}),
+        );
+        let config = Value::Object(languages);
+        for error in [
+            normalize(&config).unwrap_err(),
+            normalize_with_policy(&config, Policy::new()).unwrap_err(),
+        ] {
+            assert!(
+                error.contains("requires provider settings policy"),
+                "{error}"
+            );
+            assert!(!error.contains("supported bundled languages"), "{error}");
+        }
     }
 }

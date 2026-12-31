@@ -1,16 +1,16 @@
 //! Select dialects, migration runners and telemetry decks for one SQL output.
-use crate::{planner::Target, settings};
+use crate::{
+    planner::{Capabilities, Target},
+    settings,
+};
 use serde_json::Value;
 pub use smithplates_codegen_core::deck::*;
 
-pub fn compose(context: &Target<'_>, entry: &Value) -> Result<Vec<Artifact>, String> {
-    compose_with(context, entry, |_, _| Ok(()))
-}
-
-pub fn compose_with(
+/// Compose one output deck using explicit provider capabilities.
+pub fn compose(
     context: &Target<'_>,
     entry: &Value,
-    check_override: fn(&Artifact, &Artifact) -> Result<(), String>,
+    capabilities: Capabilities,
 ) -> Result<Vec<Artifact>, String> {
     let Target {
         language,
@@ -50,7 +50,7 @@ pub fn compose_with(
         outputs.extend(telemetry.load()?.expand(&telemetry, role, &signals, true)?);
     }
     resolve(outputs, entry, |artifact, original| {
-        check_override(artifact, original)?;
+        capabilities.check_override(artifact, original)?;
         Ok((context.include)(settings, original))
     })
 }

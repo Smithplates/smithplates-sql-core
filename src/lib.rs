@@ -9,7 +9,7 @@ pub mod model;
 pub mod planner;
 pub mod settings;
 pub mod sql_ir;
-pub use planner::{Backend, Output};
+pub use planner::{Backend, Capabilities, Output};
 pub use smithplates_codegen_core::{
     Diagnostic, Generation, Lookup, Strategy, View, name, namespace, neutral,
 };
@@ -85,8 +85,9 @@ fn run<B: Backend>(
             protection: None,
         };
         let mut backend = B::default();
-        schema.render_with::<B>(
+        schema.render(
             &target,
+            planner::Capabilities::for_backend::<B>(),
             &mut result,
             &mut inspect,
             |output, result, inspect| backend.render(output, result, inspect),
