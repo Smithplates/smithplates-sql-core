@@ -1,23 +1,17 @@
 //! Select dialects, migration runners and telemetry decks for one SQL output.
-use crate::{planner::Target, settings};
+use crate::{
+    planner::{Capabilities, Target},
+    settings,
+};
 use serde_json::Value;
 pub use smithplates_codegen_core::deck::*;
 
-/// A generic template cannot replace the table context of a bundled entity job.
-pub fn check_override(artifact: &Artifact, original: &Artifact) -> Result<(), String> {
-    if artifact.id != original.id
-        && original.id == "java.sql.entity"
-        && matches!(original.source, Source::Bundled)
-    {
-        return Err(format!(
-            "{}: overriding java.sql.entity is unsupported; entity jobs require a table context",
-            artifact.id
-        ));
-    }
-    Ok(())
-}
-
-pub fn compose(context: &Target<'_>, entry: &Value) -> Result<Vec<Artifact>, String> {
+/// Compose one output deck using explicit provider capabilities.
+pub fn compose(
+    context: &Target<'_>,
+    entry: &Value,
+    capabilities: Capabilities,
+) -> Result<Vec<Artifact>, String> {
     let Target {
         language,
         settings,
@@ -56,7 +50,7 @@ pub fn compose(context: &Target<'_>, entry: &Value) -> Result<Vec<Artifact>, Str
         outputs.extend(telemetry.load()?.expand(&telemetry, role, &signals, true)?);
     }
     resolve(outputs, entry, |artifact, original| {
-        check_override(artifact, original)?;
+        capabilities.check_override(artifact, original)?;
         Ok((context.include)(settings, original))
     })
 }

@@ -46,15 +46,24 @@ let (queries, ddl) = sql_ir::extract_with_ddl(&projection, &services)?;
   first and adds foreign keys last.
 
 For a complete plan, normalize the language-keyed configuration with
-`settings::normalize`, then pass one normalized `sql` block and the project
+`settings::normalize_for::<B>` (or `settings::normalize_with_policy` for a
+combined provider set), then pass one normalized `sql` block and the project
 root to `planner::Schema::extract`. It checks every annotated query, even
 when no dialect is enabled, and adds scripts to a private `Generation`.
 Discard the tree on error. Publish only after all outputs succeed.
 
 Language providers implement `Backend` and call `generate::<B>` or
 `inspect::<B>`. Each active `Output` carries both schemas, the output plan
-and its artifacts. These Rust interfaces are under development; pin
-compatible revisions of the core and providers together.
+and its artifacts. `Backend` hooks own provider policy: bundled template
+availability, default root namespaces, bundled/external strategy selection,
+service-less output eligibility, bundled override checks and the CLI program
+name. Use `settings::normalize_for::<B>` for one provider or
+`settings::normalize_with_policy` to combine provider policies; generic
+`settings::normalize` rejects bundled languages that require provider policy.
+`Schema::render` and `deck::compose` require explicit
+`Capabilities::for_backend::<B>()` provider policy. These Rust interfaces are
+under development; pin compatible revisions of the core and providers
+together.
 
 ## Forward migrations
 

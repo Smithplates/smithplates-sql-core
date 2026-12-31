@@ -3,10 +3,7 @@ use crate::Backend;
 use std::process::ExitCode;
 
 pub fn run<B: Backend>(version: &'static str) -> ExitCode {
-    let name = match B::LANGUAGE {
-        "java" => "smithplates-jpa-java".to_string(),
-        language => format!("smithplates-sql-{language}"),
-    };
+    let name = B::program_name();
     smithplates_codegen_core::cli::run_with(
         &name,
         version,

@@ -1,5 +1,5 @@
 //! Validate and plan all tables and queries before applying service filters.
-use crate::{Generation, Lookup, Strategy, ddl, deck, model, settings, sql_ir};
+use crate::{Generation, Lookup, Strategy, ddl, deck, model, sql_ir};
 use serde_json::Value;
 use smithplates_codegen_core::external::Protection;
 pub use smithplates_codegen_core::planner::{Inspection, Plan};
@@ -19,6 +19,71 @@ pub trait Backend: Default {
     /// Run checks that depend on the complete tree, including other providers.
     fn finish(&self, _result: &Generation) -> Result<(), String> {
         Ok(())
+    }
+
+    /// Executable name reported by the projected JSON CLI.
+    fn program_name() -> String {
+        format!("smithplates-sql-{}", Self::LANGUAGE)
+    }
+
+    /// Whether this provider ships the bundled template deck for a SQL feature.
+    fn bundled_template(_feature: &str) -> bool {
+        false
+    }
+
+    /// Default `rootNamespace` for a SQL target, if any.
+    fn default_root_namespace(_sql: &Value) -> Option<&'static str> {
+        None
+    }
+
+    /// Whether an output entry without matching services may still render.
+    fn allows_service_less_output(_settings: &Value) -> bool {
+        false
+    }
+
+    /// Whether to load strategy settings from bundled configuration instead of
+    /// a replacement template deck's `base_config.json`.
+    fn uses_bundled_strategy(_settings: &Value) -> bool {
+        false
+    }
+
+    /// Reject unsupported overrides of bundled output artifacts.
+    fn check_override(
+        _artifact: &deck::Artifact,
+        _original: &deck::Artifact,
+    ) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+/// Provider policy required when planning outputs and composing decks.
+#[derive(Clone, Copy)]
+pub struct Capabilities {
+    allows_service_less_output: fn(&Value) -> bool,
+    check_override: fn(&deck::Artifact, &deck::Artifact) -> Result<(), String>,
+}
+
+impl Capabilities {
+    /// Collect the required policy hooks from `B`.
+    pub fn for_backend<B: Backend>() -> Self {
+        Self {
+            allows_service_less_output: B::allows_service_less_output,
+            check_override: B::check_override,
+        }
+    }
+
+    /// Whether an output entry without matching services may still render.
+    pub fn allows_service_less_output(&self, settings: &Value) -> bool {
+        (self.allows_service_less_output)(settings)
+    }
+
+    /// Reject unsupported overrides of bundled output artifacts.
+    pub fn check_override(
+        &self,
+        artifact: &deck::Artifact,
+        original: &deck::Artifact,
+    ) -> Result<(), String> {
+        (self.check_override)(artifact, original)
     }
 }
 
@@ -105,9 +170,11 @@ impl<'a> Schema<'a> {
     }
 
     /// Services filter repository jobs. Entity output always sees every table.
+    /// Callers must supply provider policy through [`Capabilities::for_backend`].
     pub fn render(
         &self,
         target: &Target<'_>,
+        capabilities: Capabilities,
         result: &mut Generation,
         inspect: &mut Inspection<'_>,
         mut render: impl FnMut(Output<'_>, &mut Generation, &mut Inspection<'_>) -> Result<(), String>,
@@ -129,8 +196,7 @@ impl<'a> Schema<'a> {
             .enumerate()
         {
             let services = model::select(model, &self.available, entry);
-            let allow_without_service = language == "java"
-                && settings::java_entities(settings)
+            let allow_without_service = capabilities.allows_service_less_output(settings)
                 && model::selector(entry, "services").is_empty();
             let path = format!("{language}.sql.outputs[{index}]");
             if !allow_without_service
@@ -145,7 +211,7 @@ impl<'a> Schema<'a> {
             }
             let models = model::reachable(model, &services)?;
             let aliases = aliases(model, &services, &models)?;
-            let artifacts = deck::compose(target, entry)?;
+            let artifacts = deck::compose(target, entry, capabilities)?;
             if services.is_empty() && !allow_without_service {
                 continue;
             }

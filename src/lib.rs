@@ -9,7 +9,7 @@ pub mod model;
 pub mod planner;
 pub mod settings;
 pub mod sql_ir;
-pub use planner::{Backend, Output};
+pub use planner::{Backend, Capabilities, Output};
 pub use smithplates_codegen_core::{
     Diagnostic, Generation, Lookup, Strategy, View, name, namespace, neutral,
 };
@@ -48,7 +48,7 @@ fn run<B: Backend>(
     root: &Path,
     mut inspect: planner::Inspection<'_>,
 ) -> Result<Generation, Diagnostic> {
-    let config = settings::normalize(config).map_err(|message| Diagnostic {
+    let config = settings::normalize_for::<B>(config).map_err(|message| Diagnostic {
         stage: "settings",
         message,
     })?;
@@ -69,7 +69,7 @@ fn run<B: Backend>(
         let strategy = Strategy::configured(
             language,
             matches!(language, "python" | "typescript" | "rust")
-                || (language == "java" && settings::java_entities(settings)),
+                || B::uses_bundled_strategy(settings),
             settings["enableExternalTemplates"] == true,
             &[&settings["sql"]],
             root,
@@ -87,6 +87,7 @@ fn run<B: Backend>(
         let mut backend = B::default();
         schema.render(
             &target,
+            planner::Capabilities::for_backend::<B>(),
             &mut result,
             &mut inspect,
             |output, result, inspect| backend.render(output, result, inspect),
