@@ -64,6 +64,14 @@ pub trait Backend: Default {
     /// Validate provider-specific SQL settings after generic field checks.
     fn validate_sql(_language: &mut Language<'_>, _path: &str, _sql: &mut Value, _bundled: bool) {}
 
+    /// Validate provider-specific SQL settings after dialect checks.
+    fn validate_sql_post(_language: &mut Language<'_>, _path: &str, _sql: &mut Value) {}
+
+    /// Provider SQL fields validated after dialect checks.
+    fn deferred_sql_fields() -> &'static [&'static str] {
+        &[]
+    }
+
     /// Handle a provider-owned language-level settings key.
     fn language_key(
         _language: &mut Language<'_>,
@@ -82,6 +90,21 @@ pub trait Backend: Default {
         &[]
     }
 
+    /// Provider-specific expected keys appended to unknown-key diagnostics.
+    fn language_expected() -> Option<&'static str> {
+        None
+    }
+
+    /// Provider-specific diagnostic for a reserved unknown key.
+    fn unknown_language_key(_path: &str, _key: &str) -> Option<String> {
+        None
+    }
+
+    /// Reserved top-level language IDs and their diagnostics.
+    fn rejected_language_keys() -> &'static [(&'static str, &'static str)] {
+        &[]
+    }
+
     /// Provider migration output directory that must not overlap snapshots.
     fn migration_output_directory(_sql: &Value) -> Option<String> {
         None
@@ -93,8 +116,8 @@ pub trait Backend: Default {
     }
 
     /// Whether a SQL block requests forward migration diff generation.
-    fn migration_diff_present(_sql: &Value) -> bool {
-        false
+    fn migration_diff_present(sql: &Value) -> bool {
+        default_migration_diff_present(sql)
     }
 
     /// Whether raw language settings request migration diff for CLI no-op detection.
@@ -129,8 +152,8 @@ fn no_telemetry(_: &Value, _: &str) -> Option<&'static str> {
     None
 }
 
-fn no_migration_diff(_: &Value) -> bool {
-    false
+fn default_migration_diff_present(sql: &Value) -> bool {
+    sql.get("migrationDiff").is_some()
 }
 
 fn default_migration_diff_label() -> &'static str {
@@ -155,7 +178,7 @@ impl Default for Capabilities {
             check_override: no_check_override,
             migration_engine_deck: no_deck,
             telemetry_deck: no_telemetry,
-            migration_diff_present: no_migration_diff,
+            migration_diff_present: default_migration_diff_present,
             migration_diff_label: default_migration_diff_label,
         }
     }

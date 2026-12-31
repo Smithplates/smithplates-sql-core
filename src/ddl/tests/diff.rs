@@ -802,3 +802,70 @@ fn no_delta_for_unrelated_changes_and_no_fallback_for_bad_baseline() {
         assert!(err.contains("smithplates.test.sql.migrationDiff"), "{err}");
     }
 }
+
+#[test]
+fn generic_extract_and_extract_with_preserve_forward_migrations() {
+    let old = baseline();
+    let mut current = old.clone();
+    current["shapes"]["app#Item"]["members"]["note"] = json!({"target":"smithy.api#String"});
+    let root = tempfile::tempdir().unwrap();
+    fs::write(root.path().join("old.json"), old.to_string()).unwrap();
+    let config = crate::settings::normalize_for::<TestBackend>(&settings()).unwrap();
+    let current = crate::model::normalize(&current).unwrap();
+    for extract_with in [false, true] {
+        let mut files = Generation::default();
+        if extract_with {
+            Schema::extract_with(
+                &current,
+                &config["test"]["sql"],
+                root.path(),
+                &mut files,
+                crate::model::normalize,
+            )
+            .unwrap();
+        } else {
+            Schema::extract(&current, &config["test"]["sql"], root.path(), &mut files).unwrap();
+        }
+        assert!(files.artifacts.contains_key(Path::new(SQLITE)));
+        assert!(files.artifacts.contains_key(Path::new(POSTGRES)));
+    }
+
+    let mut missing = settings();
+    missing["test"]["sql"]["migrationDiff"]["baseline"] = json!("missing.json");
+    let config = crate::settings::normalize_for::<TestBackend>(&missing).unwrap();
+    let mut files = Generation::default();
+    let error = Schema::extract(&current, &config["test"]["sql"], root.path(), &mut files)
+        .err()
+        .unwrap();
+    assert!(
+        error.contains("sql.migrationDiff baseline \"missing.json\""),
+        "{error}"
+    );
+}
+
+#[test]
+fn provider_location_checks_run_on_normalized_feature_keys_with_other_errors() {
+    let config = json!({
+        "test":{"SQL":{
+            "outputs":[{"sourceOutputDir":"src","testOutputDir":"tests"}],
+            "sqlite":{"enable":true,"migrationLocation":"schema/sqlite"},
+            "migrationDiff":{"baseline":"old.json","outputDirectory":"schema/sqlite","version":1}
+        }},
+        "custom":{"sql":{
+            "templateDirectory":"classpath:custom/db",
+            "sqlite":{"enable":true,"migrationLocation":"schema/sqlite"},
+            "outputs":[{"sourceOutputDir":"src","testOutputDir":"tests"}]
+        }}
+    });
+    let error = crate::settings::normalize_for::<TestBackend>(&config).unwrap_err();
+    assert!(
+        error.contains("smithplates.test.sql.migrationDiff: version must be an Integer >= 2"),
+        "{error}"
+    );
+    assert!(
+        error.contains(
+            "smithplates.test.sql.migrationDiff.outputDirectory must be separate from custom.sql.sqlite.migrationLocation"
+        ),
+        "{error}"
+    );
+}

@@ -1,8 +1,10 @@
 //! SQL settings validation and composition.
 use crate::Backend;
 use serde_json::{Map, Value, json};
-use smithplates_codegen_core::settings::{self, Feature, Field, Language, LanguageRules};
-use std::path::Path;
+use smithplates_codegen_core::settings::{
+    self, ContextRules, Feature, Field, Language, LanguageRules,
+};
+use std::{any::Any, path::Path};
 
 #[derive(Clone, Copy)]
 struct PolicyEntry {
@@ -11,9 +13,14 @@ struct PolicyEntry {
     default_root_namespace: fn(&Value) -> Option<&'static str>,
     sql_fields: fn() -> &'static [(&'static str, Field)],
     validate_sql: fn(&mut Language<'_>, &str, &mut Value, bool),
+    validate_sql_post: fn(&mut Language<'_>, &str, &mut Value),
+    deferred_sql_fields: fn() -> &'static [&'static str],
     language_key: fn(&mut Language<'_>, &str, &str, &mut Value) -> bool,
     validate_language: fn(&mut Language<'_>, &str, &mut Value),
     exclusive_language_keys: fn() -> &'static [&'static str],
+    language_expected: fn() -> Option<&'static str>,
+    unknown_language_key: fn(&str, &str) -> Option<String>,
+    rejected_language_keys: fn() -> &'static [(&'static str, &'static str)],
     migration_output_directory: fn(&Value) -> Option<String>,
 }
 
@@ -35,9 +42,14 @@ impl Policy {
             default_root_namespace: B::default_root_namespace,
             sql_fields: B::sql_fields,
             validate_sql: B::validate_sql,
+            validate_sql_post: B::validate_sql_post,
+            deferred_sql_fields: B::deferred_sql_fields,
             language_key: B::language_key,
             validate_language: B::validate_language,
             exclusive_language_keys: B::exclusive_language_keys,
+            language_expected: B::language_expected,
+            unknown_language_key: B::unknown_language_key,
+            rejected_language_keys: B::rejected_language_keys,
             migration_output_directory: B::migration_output_directory,
         });
         self
@@ -49,6 +61,42 @@ impl Policy {
             .find(|entry| entry.language == language)
             .copied()
     }
+
+    fn expected(&self) -> Option<String> {
+        let expected: Vec<_> = self
+            .entries
+            .iter()
+            .filter_map(|entry| (entry.language_expected)())
+            .collect();
+        (!expected.is_empty()).then(|| expected.join(", "))
+    }
+
+    fn unknown(&self, path: &str, key: &str) -> Option<String> {
+        self.entries
+            .iter()
+            .find_map(|entry| (entry.unknown_language_key)(path, key))
+    }
+
+    fn rejected(&self, id: &str) -> Option<String> {
+        self.entries.iter().find_map(|entry| {
+            (entry.rejected_language_keys)()
+                .iter()
+                .find(|(key, _)| *key == id)
+                .map(|(_, message)| (*message).to_owned())
+        })
+    }
+}
+
+fn context_expected(context: &mut dyn Any) -> Option<String> {
+    context.downcast_mut::<Policy>()?.expected()
+}
+
+fn context_unknown(context: &mut dyn Any, path: &str, key: &str) -> Option<String> {
+    context.downcast_mut::<Policy>()?.unknown(path, key)
+}
+
+fn context_rejected(context: &mut dyn Any, id: &str) -> Option<String> {
+    context.downcast_mut::<Policy>()?.rejected(id)
 }
 
 const DIALECTS: [&str; 2] = ["sqlite", "postgres"];
@@ -58,6 +106,7 @@ pub const SQL: Feature = Feature {
     missing: "a SQL generator",
     normalize: Some(sql),
     check_locations: Some(check_locations),
+    check_locations_with_context: Some(check_locations_with_context),
 };
 
 const UNAVAILABLE_HTTP: Feature = Feature {
@@ -65,27 +114,26 @@ const UNAVAILABLE_HTTP: Feature = Feature {
     missing: "an HTTP generator",
     normalize: None,
     check_locations: None,
+    check_locations_with_context: None,
 };
 
-const NORMALIZE_FEATURES: &[Feature] = &[
-    Feature {
-        key: "sql",
-        missing: "a SQL generator",
-        normalize: Some(sql),
-        check_locations: None,
-    },
-    UNAVAILABLE_HTTP,
-];
+const FEATURES: &[Feature] = &[SQL, UNAVAILABLE_HTTP];
+
+fn no_unknown(_: &str, _: &str) -> Option<String> {
+    None
+}
 
 pub const RULES: LanguageRules = LanguageRules {
     key: language_key,
     finish: language_finish,
-    unknown: language_unknown,
-    expected: "`templateSourcesDirectory` for bundled languages, or Python-only `openTelemetry`",
-    rejected: &[(
-        "openTelemetry",
-        "smithplates.openTelemetry must be under smithplates.python",
-    )],
+    unknown: no_unknown,
+    expected: "`templateSourcesDirectory` for bundled languages",
+    rejected: &[],
+    context: Some(ContextRules {
+        expected: context_expected,
+        unknown: context_unknown,
+        rejected: context_rejected,
+    }),
 };
 
 /// Normalize settings with generic rules only. Bundled languages that need
@@ -103,30 +151,7 @@ pub fn normalize_for<B: Backend>(settings: &Value) -> Result<Value, String> {
 /// Normalize settings with a combined provider policy.
 pub fn normalize_with_policy(settings: &Value, policy: Policy) -> Result<Value, String> {
     let mut policy = policy;
-    match settings::normalize_with_context(settings, NORMALIZE_FEATURES, &RULES, &mut policy) {
-        Ok(normalized) => {
-            let mut errors = Vec::new();
-            if let Some(languages) = normalized.as_object() {
-                check_locations_with_policy(&policy, languages, &mut errors);
-            }
-            if errors.is_empty() {
-                Ok(normalized)
-            } else {
-                Err(errors.join("\n"))
-            }
-        }
-        Err(error) => {
-            let mut errors = Vec::new();
-            if let Some(languages) = settings.as_object() {
-                check_locations_with_policy(&policy, languages, &mut errors);
-            }
-            if errors.is_empty() {
-                Err(error)
-            } else {
-                Err(format!("{error}\n{}", errors.join("\n")))
-            }
-        }
-    }
+    settings::normalize_with_context(settings, FEATURES, &RULES, &mut policy)
 }
 
 /// `settings` is one language block. Missing targets never need helpers.
@@ -210,12 +235,17 @@ fn language_finish(language: &mut Language<'_>, path: &str, config: &mut Value) 
     }
 }
 
-fn language_unknown(path: &str, key: &str) -> Option<String> {
-    (key == "openTelemetry").then(|| {
-        format!(
-            "{path}.openTelemetry is unsupported; use python, python.http.server, python.http.client or python.sql"
-        )
-    })
+fn check_locations_with_context(
+    context: &mut dyn Any,
+    languages: &Map<String, Value>,
+    errors: &mut Vec<String>,
+) {
+    let empty = Policy::new();
+    let policy = context
+        .downcast_mut::<Policy>()
+        .map(|policy| &*policy)
+        .unwrap_or(&empty);
+    check_locations_with_policy(policy, languages, errors);
 }
 
 #[derive(Clone, Copy)]
@@ -392,6 +422,9 @@ fn sql(language: &mut Language<'_>, path: &str, sql: &mut Value) {
             continue;
         }
         for &(name, _) in (entry.sql_fields)() {
+            if (entry.deferred_sql_fields)().contains(&name) {
+                continue;
+            }
             if sql.get(name).is_some() {
                 language.errors.push(format!(
                     "{path}.{name} is supported only for {}",
@@ -422,6 +455,25 @@ fn sql(language: &mut Language<'_>, path: &str, sql: &mut Value) {
                 "{path}.migrationLocation must be a directory path for versioned migrations, not a .sql file: {dir}"
             )),
             _ => (),
+        }
+    }
+    if let Some(entry) = policy {
+        (entry.validate_sql_post)(language, path, sql);
+    }
+    for entry in &entries {
+        if entry.language == language.id {
+            continue;
+        }
+        for &(name, _) in (entry.sql_fields)() {
+            if !(entry.deferred_sql_fields)().contains(&name) {
+                continue;
+            }
+            if sql.get(name).is_some() {
+                language.errors.push(format!(
+                    "{path}.{name} is supported only for {}",
+                    entry.language
+                ));
+            }
         }
     }
     language.outputs(path, sql, &[], |_, _, _| {});

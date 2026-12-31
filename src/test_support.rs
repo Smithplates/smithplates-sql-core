@@ -43,7 +43,9 @@ impl crate::Backend for TestBackend {
         FIELDS
     }
 
-    fn validate_sql(language: &mut Language<'_>, path: &str, sql: &mut Value, _bundled: bool) {
+    fn validate_sql(_language: &mut Language<'_>, _path: &str, _sql: &mut Value, _bundled: bool) {}
+
+    fn validate_sql_post(language: &mut Language<'_>, path: &str, sql: &mut Value) {
         if sql.get("migrationDiff").is_some()
             && let Err(error) = crate::ddl::diff::Config::parse(sql)
         {
@@ -51,6 +53,10 @@ impl crate::Backend for TestBackend {
                 .errors
                 .push(format!("{path}.migrationDiff: {error}"));
         }
+    }
+
+    fn deferred_sql_fields() -> &'static [&'static str] {
+        &["migrationDiff"]
     }
 
     fn migration_output_directory(sql: &Value) -> Option<String> {
