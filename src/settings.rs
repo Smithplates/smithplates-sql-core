@@ -127,7 +127,7 @@ pub const RULES: LanguageRules = LanguageRules {
     key: language_key,
     finish: language_finish,
     unknown: no_unknown,
-    expected: "`templateSourcesDirectory` for bundled languages",
+    expected: "",
     rejected: &[],
     context: Some(ContextRules {
         expected: context_expected,
