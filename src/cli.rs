@@ -12,11 +12,7 @@ pub fn run<B: Backend>(version: &'static str) -> ExitCode {
             let result = crate::generate::<B>(&model, settings, root).map_err(|e| e.to_string())?;
             let no_op = result.artifacts.is_empty()
                 && result.warnings.is_empty()
-                && settings[B::LANGUAGE].as_object().is_some_and(|fields| {
-                    fields.iter().any(|(k, v)| {
-                        k.eq_ignore_ascii_case("sql") && v["migrationDiff"].is_object()
-                    })
-                });
+                && B::migration_diff_requested(&settings[B::LANGUAGE]);
             Ok((!no_op).then_some(result))
         },
         |model, settings, root, path| {

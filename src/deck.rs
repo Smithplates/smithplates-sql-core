@@ -1,8 +1,5 @@
 //! Select dialects, migration runners and telemetry decks for one SQL output.
-use crate::{
-    planner::{Capabilities, Target},
-    settings,
-};
+use crate::planner::{Capabilities, Target};
 use serde_json::Value;
 pub use smithplates_codegen_core::deck::*;
 
@@ -36,16 +33,16 @@ pub fn compose(
         .map(str::to_owned)
         .collect::<Vec<_>>();
     let mut outputs = deck.expand(&dir, role, &keys, true)?;
-    if target["migrationEngine"]["enabled"] == true {
-        let engine = Directory::Builtin(format!("{language}/src/db/migrations"), asset);
+    if let Some(prefix) = capabilities.migration_engine_deck(target) {
+        let engine = Directory::Builtin(prefix.to_owned(), asset);
         outputs.extend(engine.load()?.expand(&engine, role, &keys, true)?);
     }
     if let Some(path) = target["additionalTemplatesDirectory"].as_str() {
         let extra = Directory::locate(path, root, external, asset)?;
         outputs.extend(extra.load()?.expand(&extra, role, &keys, false)?);
     }
-    if settings::instrumented(settings, role) {
-        let telemetry = Directory::Builtin("python/src/telemetry".into(), asset);
+    if let Some(prefix) = capabilities.telemetry_deck(settings, role) {
+        let telemetry = Directory::Builtin(prefix.to_owned(), asset);
         let signals = ["sql".into()];
         outputs.extend(telemetry.load()?.expand(&telemetry, role, &signals, true)?);
     }

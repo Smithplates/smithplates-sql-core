@@ -245,18 +245,19 @@ fn invalid_query_outside_an_output_filter_blocks_the_entire_plan() {
         json!({"targetTable":"example#Missing"}),
     ))
     .unwrap();
-    let mut config = json!({"python":{"sql":{"outputs":[{
+    let mut config = json!({"test":{"sql":{"outputs":[{
         "sourceOutputDir":"src","testOutputDir":"tests","services":["Unrelated"]
     }]}}});
     for dialect in [None, Some("sqlite")] {
         if let Some(key) = dialect {
-            config["python"]["sql"][key] = json!({"enable":true,"migrationLocation":"db"});
+            config["test"]["sql"][key] = json!({"enable":true,"migrationLocation":"db"});
         }
-        let settings = crate::settings::normalize(&config).unwrap();
+        let settings =
+            crate::settings::normalize_for::<crate::test_support::TestBackend>(&config).unwrap();
         let mut files = crate::Generation::default();
         let error = crate::planner::Schema::extract(
             &projection,
-            &settings["python"]["sql"],
+            &settings["test"]["sql"],
             std::path::Path::new("."),
             &mut files,
         )

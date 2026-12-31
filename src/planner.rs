@@ -4,6 +4,7 @@ use serde_json::Value;
 use smithplates_codegen_core::external::Protection;
 pub use smithplates_codegen_core::planner::{Inspection, Plan};
 use smithplates_codegen_core::planner::{aliases, skip_empty};
+use smithplates_codegen_core::settings::{Field, Language};
 use std::path::Path;
 
 /// Language-specific output. One instance spans all entries in a generation.
@@ -54,6 +55,86 @@ pub trait Backend: Default {
     ) -> Result<(), String> {
         Ok(())
     }
+
+    /// Provider-owned fields accepted in a SQL settings block.
+    fn sql_fields() -> &'static [(&'static str, Field)] {
+        &[]
+    }
+
+    /// Validate provider-specific SQL settings after generic field checks.
+    fn validate_sql(_language: &mut Language<'_>, _path: &str, _sql: &mut Value, _bundled: bool) {}
+
+    /// Handle a provider-owned language-level settings key.
+    fn language_key(
+        _language: &mut Language<'_>,
+        _path: &str,
+        _key: &str,
+        _value: &mut Value,
+    ) -> bool {
+        false
+    }
+
+    /// Validate provider-owned language-level settings after key traversal.
+    fn validate_language(_language: &mut Language<'_>, _path: &str, _config: &mut Value) {}
+
+    /// Language-level keys supported only by this provider.
+    fn exclusive_language_keys() -> &'static [&'static str] {
+        &[]
+    }
+
+    /// Provider migration output directory that must not overlap snapshots.
+    fn migration_output_directory(_sql: &Value) -> Option<String> {
+        None
+    }
+
+    /// Diagnostic prefix for forward migration baseline failures.
+    fn migration_diff_label() -> &'static str {
+        "sql.migrationDiff"
+    }
+
+    /// Whether a SQL block requests forward migration diff generation.
+    fn migration_diff_present(_sql: &Value) -> bool {
+        false
+    }
+
+    /// Whether raw language settings request migration diff for CLI no-op detection.
+    fn migration_diff_requested(_settings: &Value) -> bool {
+        false
+    }
+
+    /// Builtin deck directory for ordered migration runners, when enabled.
+    fn migration_engine_deck(_sql: &Value) -> Option<&'static str> {
+        None
+    }
+
+    /// Builtin deck directory for telemetry helpers, when active.
+    fn telemetry_deck(_settings: &Value, _role: &str) -> Option<&'static str> {
+        None
+    }
+}
+
+fn no_allows_service_less_output(_: &Value) -> bool {
+    false
+}
+
+fn no_check_override(_: &deck::Artifact, _: &deck::Artifact) -> Result<(), String> {
+    Ok(())
+}
+
+fn no_deck(_: &Value) -> Option<&'static str> {
+    None
+}
+
+fn no_telemetry(_: &Value, _: &str) -> Option<&'static str> {
+    None
+}
+
+fn no_migration_diff(_: &Value) -> bool {
+    false
+}
+
+fn default_migration_diff_label() -> &'static str {
+    "sql.migrationDiff"
 }
 
 /// Provider policy required when planning outputs and composing decks.
@@ -61,6 +142,23 @@ pub trait Backend: Default {
 pub struct Capabilities {
     allows_service_less_output: fn(&Value) -> bool,
     check_override: fn(&deck::Artifact, &deck::Artifact) -> Result<(), String>,
+    migration_engine_deck: fn(&Value) -> Option<&'static str>,
+    telemetry_deck: fn(&Value, &str) -> Option<&'static str>,
+    migration_diff_present: fn(&Value) -> bool,
+    migration_diff_label: fn() -> &'static str,
+}
+
+impl Default for Capabilities {
+    fn default() -> Self {
+        Self {
+            allows_service_less_output: no_allows_service_less_output,
+            check_override: no_check_override,
+            migration_engine_deck: no_deck,
+            telemetry_deck: no_telemetry,
+            migration_diff_present: no_migration_diff,
+            migration_diff_label: default_migration_diff_label,
+        }
+    }
 }
 
 impl Capabilities {
@@ -69,6 +167,10 @@ impl Capabilities {
         Self {
             allows_service_less_output: B::allows_service_less_output,
             check_override: B::check_override,
+            migration_engine_deck: B::migration_engine_deck,
+            telemetry_deck: B::telemetry_deck,
+            migration_diff_present: B::migration_diff_present,
+            migration_diff_label: B::migration_diff_label,
         }
     }
 
@@ -84,6 +186,26 @@ impl Capabilities {
         original: &deck::Artifact,
     ) -> Result<(), String> {
         (self.check_override)(artifact, original)
+    }
+
+    /// Builtin deck directory for ordered migration runners, when enabled.
+    pub fn migration_engine_deck(&self, sql: &Value) -> Option<&'static str> {
+        (self.migration_engine_deck)(sql)
+    }
+
+    /// Builtin deck directory for telemetry helpers, when active.
+    pub fn telemetry_deck(&self, settings: &Value, role: &str) -> Option<&'static str> {
+        (self.telemetry_deck)(settings, role)
+    }
+
+    /// Whether a SQL block requests forward migration diff generation.
+    pub fn migration_diff_present(&self, sql: &Value) -> bool {
+        (self.migration_diff_present)(sql)
+    }
+
+    /// Diagnostic prefix for forward migration baseline failures.
+    pub fn migration_diff_label(&self) -> &'static str {
+        (self.migration_diff_label)()
     }
 }
 
@@ -134,6 +256,43 @@ impl<'a> Schema<'a> {
         result: &mut Generation,
         normalize: fn(&Value) -> Result<Value, String>,
     ) -> Result<Self, String> {
+        Self::extract_with_normalize_and_capabilities(
+            model,
+            section,
+            root,
+            result,
+            normalize,
+            Capabilities::default(),
+        )
+    }
+
+    /// Use provider capabilities for migration policy and default projection checks.
+    pub fn extract_with_capabilities(
+        model: &'a Value,
+        section: &Value,
+        root: &Path,
+        result: &mut Generation,
+        capabilities: Capabilities,
+    ) -> Result<Self, String> {
+        Self::extract_with_normalize_and_capabilities(
+            model,
+            section,
+            root,
+            result,
+            model::normalize,
+            capabilities,
+        )
+    }
+
+    /// Use provider capabilities and custom projection checks for forward migrations.
+    pub fn extract_with_normalize_and_capabilities(
+        model: &'a Value,
+        section: &Value,
+        root: &Path,
+        result: &mut Generation,
+        normalize: fn(&Value) -> Result<Value, String>,
+        capabilities: Capabilities,
+    ) -> Result<Self, String> {
         let available = model::services(model, model::SQL)?;
         let (queries, ddl) = sql_ir::extract_with_ddl(model, &available)?;
         // Check snapshot paths first. Roll back only files added by this plan;
@@ -150,8 +309,14 @@ impl<'a> Schema<'a> {
             Ok(())
         };
         let planned = stage(ddl.migrations(section)?).and_then(|()| {
-            if section.get("migrationDiff").is_some() {
-                stage(ddl.incremental_with(model, section, root, normalize)?)?;
+            if capabilities.migration_diff_present(section) {
+                stage(ddl.incremental_with_capabilities_normalize(
+                    model,
+                    section,
+                    root,
+                    normalize,
+                    capabilities,
+                )?)?;
             }
             Ok(())
         });

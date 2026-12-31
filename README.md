@@ -56,19 +56,22 @@ Language providers implement `Backend` and call `generate::<B>` or
 `inspect::<B>`. Each active `Output` carries both schemas, the output plan
 and its artifacts. `Backend` hooks own provider policy: bundled template
 availability, default root namespaces, bundled/external strategy selection,
-service-less output eligibility, bundled override checks and the CLI program
-name. Use `settings::normalize_for::<B>` for one provider or
+service-less output eligibility, bundled override checks, the CLI program
+name, provider-owned settings fields and validation, migration deck selection,
+location checks, forward-migration identity and no-op CLI detection. Use
+`settings::normalize_for::<B>` for one provider or
 `settings::normalize_with_policy` to combine provider policies; generic
 `settings::normalize` rejects bundled languages that require provider policy.
-`Schema::render` and `deck::compose` require explicit
-`Capabilities::for_backend::<B>()` provider policy. These Rust interfaces are
-under development; pin compatible revisions of the core and providers
-together.
+`Schema::render`, `Schema::extract_with_capabilities` and `deck::compose`
+require explicit `Capabilities::for_backend::<B>()` provider policy. These Rust
+interfaces are under development; pin compatible revisions of the core and
+providers together.
 
 ## Forward migrations
 
-Set `python.sql.migrationDiff` to compare the current model with a saved
-projection. For example:
+Providers enable forward migrations through their own SQL settings; SQL core
+supplies the generic diff algorithm and `migrationDiff` configuration. For
+example, `smithplates-sql-python` accepts:
 
 ```json
 {
@@ -86,9 +89,10 @@ uses current validation.
 
 Enable at least one dialect. Keep snapshot directories separate from the
 forward migration directory. Languages sharing a dialect must agree on its
-`migrationLocation`. `ddl.incremental(&projection, sql, root)` returns
-scripts such as `changes/sqlite/v0000000002_model_diff.sql`. An unchanged
-schema produces no forward file.
+`migrationLocation`. `ddl.incremental(&projection, sql, root)` or
+`ddl.incremental_with_capabilities(..., Capabilities::for_backend::<B>())`
+returns scripts such as `changes/sqlite/v0000000002_model_diff.sql`. An
+unchanged schema produces no forward file.
 
 For changes requiring manual SQL, attach one `@sqlManualMigration` to a
 structure. List every changed table ID for that version. Each dialect's
