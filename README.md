@@ -18,6 +18,24 @@ migration actions after Smithy validation. `model::normalize` applies these
 checks to effective shapes and members, expands mixins and supplies omitted
 prelude shapes.
 
+## Model package
+
+This repository owns the two canonical SQL trait models in `traits/models` and
+the embedded `smithplates-sql-traits` crate. `scripts/model_package.py` stages
+the deterministic model-only `smithplates-sql-models` assets, inventory and
+manifest without an executable or plugin:
+
+```sh
+python3 scripts/model_package.py stage /tmp/smithplates-sql-models
+python3 scripts/model_package.py verify /tmp/smithplates-sql-models
+python3 scripts/test_model_package.py
+```
+
+Package ownership, dependency order, version alignment and rollback are in
+[the model package guide](docs/model-package.md). Aggregate mirror and
+standalone provider prerequisite cutover remains in #272/#273/#278; this
+repository does not publish releases.
+
 ## Rust API
 
 Given a projected model as a `serde_json::Value` named `input`, pass all SQL
@@ -113,6 +131,7 @@ Use Rust 1.101.0 and run from the repository root:
 cargo fmt --all --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
+python3 scripts/test_model_package.py
 ```
 
 [MIT license](LICENSE)

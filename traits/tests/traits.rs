@@ -1,5 +1,5 @@
 use serde_json::json;
-use smithplates_sql_traits::{MODELS, validate_trait};
+use smithplates_sql_traits::{MODELS, VERSION, validate_trait};
 use std::{collections::BTreeMap, fs, path::Path};
 
 #[test]
@@ -24,6 +24,15 @@ fn sql_imports_keep_their_names_order_and_bytes() {
         assert_eq!(Path::new(name).extension().unwrap(), "smithy");
         assert_eq!(expected.remove(name).as_deref(), Some(idl), "{name}");
     }
+}
+
+#[test]
+fn sql_version_aligns_with_workspace() {
+    assert_eq!(VERSION, env!("CARGO_PKG_VERSION"));
+    let workspace = fs::read_to_string("../Cargo.toml").unwrap();
+    assert!(workspace.contains(&format!("version = \"{VERSION}\"")));
+    let manifest = fs::read_to_string("Cargo.toml").unwrap();
+    assert!(manifest.contains("version.workspace = true"));
 }
 
 #[test]
