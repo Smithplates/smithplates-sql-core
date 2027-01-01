@@ -37,6 +37,12 @@ pub trait Backend: Default {
         None
     }
 
+    /// Shared model languages and namespace defaults recognized by the
+    /// standalone settings reader. Hosts register their own shared languages.
+    fn standalone_shared_languages() -> &'static [(&'static str, &'static str)] {
+        &[]
+    }
+
     /// Whether an output entry without matching services may still render.
     fn allows_service_less_output(_settings: &Value) -> bool {
         false
@@ -105,6 +111,12 @@ pub trait Backend: Default {
         &[]
     }
 
+    /// Validate another language before rejecting a standalone request.
+    /// This never selects a renderer. Combined hosts register their own policies.
+    fn standalone_diagnostics() -> Option<crate::settings::Validation> {
+        None
+    }
+
     /// Provider migration output directory that must not overlap snapshots.
     fn migration_output_directory(_sql: &Value) -> Option<String> {
         None
@@ -165,6 +177,8 @@ fn default_migration_diff_label() -> &'static str {
 pub struct Capabilities {
     allows_service_less_output: fn(&Value) -> bool,
     check_override: fn(&deck::Artifact, &deck::Artifact) -> Result<(), String>,
+    shared_override: fn(&deck::Artifact, &deck::Artifact) -> Result<(), String>,
+    check_service_count: fn(usize) -> Result<(), String>,
     migration_engine_deck: fn(&Value) -> Option<&'static str>,
     telemetry_deck: fn(&Value, &str) -> Option<&'static str>,
     migration_diff_present: fn(&Value) -> bool,
@@ -176,6 +190,8 @@ impl Default for Capabilities {
         Self {
             allows_service_less_output: no_allows_service_less_output,
             check_override: no_check_override,
+            shared_override: no_check_override,
+            check_service_count: |_| Ok(()),
             migration_engine_deck: no_deck,
             telemetry_deck: no_telemetry,
             migration_diff_present: default_migration_diff_present,
@@ -190,11 +206,30 @@ impl Capabilities {
         Self {
             allows_service_less_output: B::allows_service_less_output,
             check_override: B::check_override,
+            shared_override: no_check_override,
+            check_service_count: |_| Ok(()),
             migration_engine_deck: B::migration_engine_deck,
             telemetry_deck: B::telemetry_deck,
             migration_diff_present: B::migration_diff_present,
             migration_diff_label: B::migration_diff_label,
         }
+    }
+
+    /// Install a host guard for classpath decks shared across backends.
+    /// The selected backend's own override check always runs first.
+    pub fn with_shared_override(
+        mut self,
+        check: fn(&deck::Artifact, &deck::Artifact) -> Result<(), String>,
+    ) -> Self {
+        self.shared_override = check;
+        self
+    }
+
+    /// Check each output's service count after filtering and before loading decks.
+    /// By default a target accepts any number of matching services.
+    pub fn with_service_check(mut self, check: fn(usize) -> Result<(), String>) -> Self {
+        self.check_service_count = check;
+        self
     }
 
     /// Whether an output entry without matching services may still render.
@@ -208,7 +243,8 @@ impl Capabilities {
         artifact: &deck::Artifact,
         original: &deck::Artifact,
     ) -> Result<(), String> {
-        (self.check_override)(artifact, original)
+        (self.check_override)(artifact, original)?;
+        (self.shared_override)(artifact, original)
     }
 
     /// Builtin deck directory for ordered migration runners, when enabled.
@@ -392,6 +428,7 @@ impl<'a> Schema<'a> {
             {
                 continue;
             }
+            (capabilities.check_service_count)(services.len())?;
             let models = model::reachable(model, &services)?;
             let aliases = aliases(model, &services, &models)?;
             let artifacts = deck::compose(target, entry, capabilities)?;

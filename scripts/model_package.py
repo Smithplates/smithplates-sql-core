@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
-"""Stage and verify the model-only release assets owned by smithplates-sql-core.
+"""Stage Smithy trait models owned by smithplates-sql-core.
 
-The package contains the two canonical Smithy trait models, a JSON inventory
-and a model manifest. No executable or plugin is involved. Only the Python
-standard library is required.
+Use stage and verify for internal packages, or release for a local registry v1
+upload. Both formats contain only models and metadata.
 """
 
 import argparse
@@ -16,7 +15,10 @@ import re
 import stat
 import sys
 import tarfile
+import tempfile
 import tomllib
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 
@@ -590,15 +592,46 @@ def package_files(models: dict[str, bytes], version: str) -> dict[str, bytes]:
     return files
 
 
-def verify_package(
-    directory: Path,
-    *,
-    version: str | None = None,
-    canonical_models: dict[str, bytes] | None = None,
-) -> dict:
+def output_mode(directory: Path) -> int | None:
+    try:
+        mode = directory.lstat().st_mode
+    except FileNotFoundError:
+        return None
+    if not stat.S_ISDIR(mode):
+        raise ValueError(f"expected an output directory: {directory}")
+    if any(directory.iterdir()):
+        raise ValueError(f"package directory is not empty: {directory}")
+    return stat.S_IMODE(mode)
+
+
+@contextmanager
+def staged_files(directory: Path, files: dict[str, bytes]) -> Iterator[Path]:
+    """Install the whole directory only after the caller verifies its contents."""
+    mode = output_mode(directory)
+    directory.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=directory.parent, prefix=".models-") as tmp:
+        staged = Path(tmp) / "package"
+        staged.mkdir()
+        for name in sorted(files):
+            path = staged / name
+            path.write_bytes(files[name])
+            path.chmod(0o644)
+            os.utime(path, (0, 0))
+        yield staged
+        if mode is not None:
+            staged.chmod(mode)
+        os.utime(staged, (0, 0))
+        # A directory rename atomically rejects files, symlinks and populated directories.
+        try:
+            staged.rename(directory)
+        except OSError:
+            output_mode(directory)  # Report the same destination errors after a race.
+            raise
+
+
+def check_package_files(directory: Path, expected_files: set[str]) -> None:
     if directory.is_symlink() or not directory.is_dir():
         raise ValueError(f"expected a package directory: {directory}")
-    expected_files = {*MODELS, INVENTORY, MANIFEST}
     entries = sorted(directory.iterdir(), key=lambda path: path.name)
     names = [entry.name for entry in entries]
     if set(names) != expected_files or len(names) != len(expected_files):
@@ -612,6 +645,15 @@ def verify_package(
     for entry in entries:
         if entry.is_symlink() or not entry.is_file():
             raise ValueError(f"expected a regular package file: {entry.name}")
+
+
+def verify_package(
+    directory: Path,
+    *,
+    version: str | None = None,
+    canonical_models: dict[str, bytes] | None = None,
+) -> dict:
+    check_package_files(directory, {*MODELS, INVENTORY, MANIFEST})
     inventory_path = directory / INVENTORY
     manifest_path = directory / MANIFEST
     inventory = validate_inventory(read_json(inventory_path), version)
@@ -666,21 +708,34 @@ def stage(
             raise ValueError(f"{name}: model content must be bytes")
         normalized[name] = raw
     validate_models(normalized)
-    if directory.is_symlink() or (directory.exists() and not directory.is_dir()):
-        raise ValueError(f"expected an output directory: {directory}")
-    if directory.exists() and any(directory.iterdir()):
-        raise ValueError(f"package directory is not empty: {directory}")
-    directory.mkdir(parents=True, exist_ok=True)
-    files = package_files(normalized, version)
-    for name in sorted(files):
-        path = directory / name
-        path.write_bytes(files[name])
-        path.chmod(0o644)
-        os.utime(path, (0, 0))
-    os.utime(directory, (0, 0))
-    manifest = verify_package(directory, version=version, canonical_models=normalized)
+    with staged_files(directory, package_files(normalized, version)) as staged:
+        manifest = verify_package(staged, version=version, canonical_models=normalized)
     if archive:
         archive_package(directory, version=version)
+    return manifest
+
+
+def release(directory: Path) -> dict:
+    """Stage the registry v1 manifest and its canonical model assets."""
+    models = load_canonical_models()
+    validate_models(models)
+    manifest = {
+        "schemaVersion": 1,
+        "name": PACKAGE_NAME,
+        "authors": ["Smithplates contributors"],
+        "description": f"Smithy {FEATURE.upper()} trait models for Smithplates",
+        "version": repo_version(),
+        "models": [
+            {"asset": name, "sha256": integrity(models[name])["sha256"]}
+            for name in MODELS
+        ],
+    }
+    files = {**models, "rusty-smithy.json": json_bytes(manifest)}
+    with staged_files(directory, files) as staged:
+        check_package_files(staged, set(files))
+        for name, data in files.items():
+            if (staged / name).read_bytes() != data:
+                raise ValueError(f"{name}: staged bytes differ from the expected release")
     return manifest
 
 
@@ -727,13 +782,15 @@ def archive_package(
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
-    stage_parser = commands.add_parser("stage", help="stage the model-only package")
+    stage_parser = commands.add_parser("stage", help="stage the internal model package")
     stage_parser.add_argument("directory", type=Path)
     stage_parser.add_argument("--version")
     stage_parser.add_argument("--archive", action="store_true")
-    verify_parser = commands.add_parser("verify", help="verify a staged package")
+    verify_parser = commands.add_parser("verify", help="verify a staged internal package")
     verify_parser.add_argument("directory", type=Path)
     verify_parser.add_argument("--version")
+    release_parser = commands.add_parser("release", help="stage a registry v1 upload locally")
+    release_parser.add_argument("directory", type=Path, metavar="OUTPUT_DIR")
     args = parser.parse_args(argv)
     try:
         if args.command == "stage":
@@ -743,6 +800,9 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"Staged {PACKAGE_NAME} {manifest['version']} and {archive}")
             else:
                 print(f"Staged {PACKAGE_NAME} {manifest['version']} in {args.directory}")
+        elif args.command == "release":
+            manifest = release(args.directory)
+            print(f"Staged {PACKAGE_NAME} {manifest['version']} registry upload in {args.directory}")
         else:
             version = args.version or repo_version()
             manifest = verify_package(

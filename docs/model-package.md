@@ -1,10 +1,9 @@
 # Model-only package
 
 `smithplates-sql-core` owns the canonical SQL Smithy trait models in
-`traits/models/` and the embedded `smithplates-sql-traits` crate. The model
-package stages those two files as release assets without an executable or
-plugin. This repository does not create tags, publish releases or submit model
-packages to a registry.
+`traits/models/` and the embedded `smithplates-sql-traits` crate. Packaging
+is local. It creates no tags, publishes no releases and submits nothing to a
+registry.
 
 ## Ownership and dependency order
 
@@ -12,17 +11,22 @@ packages to a registry.
    HTTP or SQL `.smithy` files.
 2. `smithplates-sql-core` and `smithplates-sql-traits` own the SQL model bytes,
    `MODELS` order, `VERSION` and supplemental trait validation.
-3. The `smithplates-sql-models` package contains only the staged SQL assets,
-   inventory and manifest.
-4. Standalone SQL providers consume that package in #273; aggregate mirrors
-   and distribution model assets remain compatible through #272. Aggregate
-   provider prerequisite cutover remains tracked in #272/#273/#278.
+3. This feature core stages `smithplates-sql-models` from those same files.
+   The HTTP feature core owns its corresponding models and package.
+4. The aggregate and standalone providers pin the feature cores. Each consumer
+   owns its model imports, prerequisite declarations and distribution metadata.
+   Regenerate any distributed copies from the pinned sources.
 
 Keep the workspace, trait crate and package version aligned. Pin a full
 revision of this repository in every consumer, and consume HTTP and SQL model
 packages of the same version together.
 
-## Package contents and schema
+The aggregate can register a shared model language with
+`settings::Policy::with_shared_language(id, default_root_namespace)`. This
+affects [settings normalization](../README.md#settings-policies) only. The
+model package supplies no SQL renderer or template deck.
+
+## Internal package contents and schema
 
 The flat package directory contains exactly the canonical models, inventory and
 manifest:
@@ -47,17 +51,17 @@ Staged files use mode `0644` and timestamp `0`.
 Python 3.11+ standard library only:
 
 ```sh
-python3 scripts/model_package.py stage /tmp/smithplates-sql-models
 python3 scripts/model_package.py stage /tmp/smithplates-sql-models --archive
 python3 scripts/model_package.py verify /tmp/smithplates-sql-models
 python3 scripts/test_model_package.py
 ```
 
-Staging requires an empty directory. Verification rejects missing, extra,
-renamed, symlinked, unsafe or tampered assets, duplicate JSON keys, wrong
-versions and manifest/inventory schema changes. It also compares the staged
-bytes with `traits/models/`; direct archive creation performs the same
-canonical-byte check and rejects non-regular existing destinations.
+Omit `--archive` to stage just the directory. Staging requires an empty
+directory. Verification rejects missing, extra, renamed, symlinked, unsafe
+or tampered assets, duplicate JSON keys, wrong versions and manifest/inventory
+schema changes. It also compares the staged bytes with `traits/models/`;
+direct archive creation performs the same canonical-byte check and rejects
+non-regular existing destinations.
 
 The self-contained model validator is a best-effort structural precheck only:
 it checks the comment-stripped Smithy `2.0` version header, the expected
@@ -66,10 +70,29 @@ balanced delimiters, unique top-level shape declarations, applied trait
 resolution and required canonical shapes. It is not full Smithy validation and
 does not replace the Smithy CLI. Package trust relies primarily on canonical
 byte equality with `traits/models`, enforced by both verification and archive
-staging. The unchanged Rust trait crate tests (`cargo test --workspace`) cover
+staging. The Rust trait crate tests (`cargo test --workspace`) cover
 `MODELS` order, embedded bytes, `VERSION` alignment and supplemental trait
 validation. The aggregate fixture projects a fixture model through the pinned
 Smithy CLI with staged feature-core package directories as imports.
+
+## Prepare a model-only registry upload
+
+Use a revision that lists `release` in `python3 scripts/model_package.py --help`.
+Choose an empty output directory separate from the internal staging directory:
+
+```sh
+python3 scripts/model_package.py release OUTPUT_DIR
+```
+
+The local upload directory contains exactly three files:
+
+- `rusty-smithy.json`: registry v1 manifest with the workspace version and
+  the SHA-256 digest of each model
+- `smithplates.codegen.sql.service.smithy`
+- `smithplates.codegen.sql.smithy`
+
+Keep the internal inventory, manifest and archive out of the upload directory.
+The command prepares files only; it does not upload or publish them.
 
 ## Version alignment and rollback
 
@@ -77,9 +100,7 @@ Smithy CLI with staged feature-core package directories as imports.
 inventory and the manifest all use the workspace version. A consumer must not
 mix package versions or manifests.
 
-Rollback is local and source-based while no model package is published:
-discard the staged directory/archive, restore the previous `smithplates-sql-core`
-revision and consumer pin, and verify again. Aggregate mirrors and provider
-release metadata are not changed here; coordinate any later package rollback
-with the #272/#273/#278 cutover so models, pins and manifests never mix
-versions.
+To roll back, restore the previous compatible feature-core pins, lockfiles
+and prerequisite versions in each affected consumer. Discard local staging
+and upload directories and archives. Stage and verify from the restored
+revisions, then regenerate consumer assets and rerun their import checks.

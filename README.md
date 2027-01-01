@@ -20,10 +20,10 @@ prelude shapes.
 
 ## Model package
 
-This repository owns the two canonical SQL trait models in `traits/models` and
-the embedded `smithplates-sql-traits` crate. `scripts/model_package.py` stages
-the deterministic model-only `smithplates-sql-models` assets, inventory and
-manifest without an executable or plugin:
+This feature core owns the two canonical SQL models in `traits/models` and
+the embedded `smithplates-sql-traits` crate. The aggregate and standalone
+providers pin this repository and own their imports and distribution metadata.
+Stage and verify the internal `smithplates-sql-models` package locally:
 
 ```sh
 python3 scripts/model_package.py stage /tmp/smithplates-sql-models
@@ -31,10 +31,12 @@ python3 scripts/model_package.py verify /tmp/smithplates-sql-models
 python3 scripts/test_model_package.py
 ```
 
-Package ownership, dependency order, version alignment and rollback are in
-[the model package guide](docs/model-package.md). Aggregate mirror and
-standalone provider prerequisite cutover remains in #272/#273/#278; this
-repository does not publish releases.
+On revisions with the `release` subcommand,
+`python3 scripts/model_package.py release OUTPUT_DIR` prepares a separate
+registry upload directory containing only `rusty-smithy.json` and the two
+IDLs. It publishes nothing. For rollback, restore compatible consumer pins
+and regenerate the package from the pinned core. See
+[the model package guide](docs/model-package.md).
 
 ## Rust API
 
@@ -76,20 +78,33 @@ and its artifacts. `Backend` hooks own provider policy: bundled template
 availability, default root namespaces, bundled/external strategy selection,
 service-less output eligibility, bundled override checks, the CLI program
 name, provider-owned settings fields and validation, migration deck selection,
-location checks, forward-migration identity and no-op CLI detection. Use
-`settings::normalize_for::<B>` for one provider or
-`settings::normalize_with_policy` to combine provider policies; generic
-`settings::normalize` rejects bundled languages that require provider policy.
+location checks, forward-migration identity and no-op CLI detection.
 `Schema::render`, `Schema::extract_with_capabilities` and `deck::compose`
-require explicit `Capabilities::for_backend::<B>()` provider policy. SQL core
-does not branch on provider language names: custom providers supply their own
-templates, bundled strategy selection, root namespaces, language-level keys
-and CLI program name through `Backend` hooks and may select multiple services.
-Providers migrating with `LANGUAGE` `rust` or `typescript` must implement
-`bundled_template`, `default_root_namespace`, `uses_bundled_strategy` and
-`language_key` for `templateSourcesDirectory` to preserve previous behavior.
-These Rust interfaces are under development; pin compatible revisions of the
-core and providers together.
+require explicit `Capabilities::for_backend::<B>()` provider policy. Pin
+compatible revisions of the core and providers together.
+Hosts sharing classpath decks can add `Capabilities::with_shared_override`
+to check overrides after the backend check, and `with_service_check` to
+validate the selected service count before loading a deck.
+
+### Settings policies
+
+- `settings::normalize_for::<B>` uses one backend. Its optional
+  `Backend::standalone_diagnostics()` supplies another language's
+  `settings::Validation` for checking a shared input. Invalid nested fields
+  and location conflicts are reported before a language mismatch.
+  Only `B` can render output.
+- `settings::normalize_with_policy` combines backends registered with
+  `Policy::with_backend::<B>()`. Each contributes its own fields and
+  diagnostics. Standalone hooks are ignored. Generic `settings::normalize`
+  rejects bundled languages that require provider policy.
+- `Policy::with_shared_language("example", "generated")` lets a host recognize
+  a shared model deck without a SQL renderer. An exact backend ID always wins,
+  including for `Backend::language_key`. Otherwise the shared ID matches
+  ignoring ASCII case. The SQL block requires `templateDirectory` and defaults
+  `rootNamespace` to `generated`. Only the exact shared spelling accepts
+  `templateSourcesDirectory`; it requires `enableExternalTemplates: true`
+  and a nonempty path. `Backend::standalone_shared_languages()` supplies
+  these pairs when normalizing for a single backend.
 
 ## Forward migrations
 
