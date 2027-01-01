@@ -59,7 +59,7 @@ fn run<B: Backend>(
     if config.as_object().is_none_or(|m| m.len() != 1) || !settings["sql"].is_object() {
         return Err(Diagnostic {
             stage: "settings",
-            message: format!("expected only {language}.sql settings"),
+            message: settings::expected_only(language),
         });
     }
     let model = model::prepare(Cow::Borrowed(projection)).map_err(|message| Diagnostic {

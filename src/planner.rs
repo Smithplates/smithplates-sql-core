@@ -105,6 +105,12 @@ pub trait Backend: Default {
         &[]
     }
 
+    /// Diagnose keys owned by another provider in standalone settings.
+    /// Combined policies use only their registered backends' own keys.
+    fn standalone_reserved_keys() -> Option<crate::settings::ReservedKeys> {
+        None
+    }
+
     /// Provider migration output directory that must not overlap snapshots.
     fn migration_output_directory(_sql: &Value) -> Option<String> {
         None

@@ -6,28 +6,49 @@ use smithplates_codegen_core::settings::{
 };
 use std::{any::Any, path::Path};
 
+/// Settings metadata used for diagnostics without registering a renderer.
+#[derive(Clone, Copy)]
+pub struct ReservedKeys {
+    /// Language ID used in ownership diagnostics.
+    pub owner: &'static str,
+    /// SQL field names and their generic field checks.
+    pub sql_fields: &'static [(&'static str, Field)],
+    /// SQL fields whose ownership is checked after dialect validation.
+    pub deferred_sql_fields: &'static [&'static str],
+    /// Language-level keys exclusive to the owner.
+    pub exclusive_language_keys: &'static [&'static str],
+    /// Extra expected keys for unknown-key diagnostics.
+    pub language_expected: Option<&'static str>,
+    /// Custom diagnostic for an unknown key, if applicable.
+    pub unknown_language_key: fn(&str, &str) -> Option<String>,
+    /// Reserved top-level language IDs and their diagnostics.
+    pub rejected_language_keys: &'static [(&'static str, &'static str)],
+}
+
 #[derive(Clone, Copy)]
 struct PolicyEntry {
-    language: &'static str,
+    keys: ReservedKeys,
     bundled_template: fn(&str) -> bool,
     default_root_namespace: fn(&Value) -> Option<&'static str>,
-    sql_fields: fn() -> &'static [(&'static str, Field)],
     validate_sql: fn(&mut Language<'_>, &str, &mut Value, bool),
     validate_sql_post: fn(&mut Language<'_>, &str, &mut Value),
-    deferred_sql_fields: fn() -> &'static [&'static str],
     language_key: fn(&mut Language<'_>, &str, &str, &mut Value) -> bool,
     validate_language: fn(&mut Language<'_>, &str, &mut Value),
-    exclusive_language_keys: fn() -> &'static [&'static str],
-    language_expected: fn() -> Option<&'static str>,
-    unknown_language_key: fn(&str, &str) -> Option<String>,
-    rejected_language_keys: fn() -> &'static [(&'static str, &'static str)],
     migration_output_directory: fn(&Value) -> Option<String>,
 }
 
-/// Provider-specific settings policy for one or more SQL backends.
+#[derive(Clone, Copy)]
+struct Standalone {
+    reserved_keys: Option<ReservedKeys>,
+    foreign_builtin: bool,
+}
+
+/// Settings for SQL backends and languages with only a shared model deck.
 #[derive(Clone, Default)]
 pub struct Policy {
     entries: Vec<PolicyEntry>,
+    shared_languages: Vec<(&'static str, &'static str)>,
+    standalone: Option<Standalone>,
 }
 
 impl Policy {
@@ -37,49 +58,77 @@ impl Policy {
 
     pub fn with_backend<B: Backend>(mut self) -> Self {
         self.entries.push(PolicyEntry {
-            language: B::LANGUAGE,
+            keys: ReservedKeys {
+                owner: B::LANGUAGE,
+                sql_fields: B::sql_fields(),
+                deferred_sql_fields: B::deferred_sql_fields(),
+                exclusive_language_keys: B::exclusive_language_keys(),
+                language_expected: B::language_expected(),
+                unknown_language_key: B::unknown_language_key,
+                rejected_language_keys: B::rejected_language_keys(),
+            },
             bundled_template: B::bundled_template,
             default_root_namespace: B::default_root_namespace,
-            sql_fields: B::sql_fields,
             validate_sql: B::validate_sql,
             validate_sql_post: B::validate_sql_post,
-            deferred_sql_fields: B::deferred_sql_fields,
             language_key: B::language_key,
             validate_language: B::validate_language,
-            exclusive_language_keys: B::exclusive_language_keys,
-            language_expected: B::language_expected,
-            unknown_language_key: B::unknown_language_key,
-            rejected_language_keys: B::rejected_language_keys,
             migration_output_directory: B::migration_output_directory,
         });
+        self
+    }
+
+    /// Recognize a shared model language without supplying a bundled SQL deck.
+    /// Exact backend IDs take precedence. Otherwise the language name matches
+    /// ignoring ASCII case, and `templateDirectory` is required. Only the
+    /// registered spelling accepts `templateSourcesDirectory`.
+    pub fn with_shared_language(
+        mut self,
+        language: &'static str,
+        default_root_namespace: &'static str,
+    ) -> Self {
+        self.shared_languages
+            .push((language, default_root_namespace));
         self
     }
 
     fn for_language(&self, language: &str) -> Option<PolicyEntry> {
         self.entries
             .iter()
-            .find(|entry| entry.language == language)
+            .find(|entry| entry.keys.owner == language)
             .copied()
+    }
+
+    fn reserved_keys(&self) -> impl Iterator<Item = &ReservedKeys> {
+        self.entries.iter().map(|entry| &entry.keys).chain(
+            self.standalone
+                .as_ref()
+                .and_then(|s| s.reserved_keys.as_ref()),
+        )
+    }
+
+    fn shared_namespace(&self, language: &str) -> Option<&'static str> {
+        self.shared_languages
+            .iter()
+            .find_map(|&(id, namespace)| id.eq_ignore_ascii_case(language).then_some(namespace))
     }
 
     fn expected(&self) -> Option<String> {
         let expected: Vec<_> = self
-            .entries
-            .iter()
-            .filter_map(|entry| (entry.language_expected)())
+            .reserved_keys()
+            .filter_map(|keys| keys.language_expected)
             .collect();
         (!expected.is_empty()).then(|| expected.join(", "))
     }
 
     fn unknown(&self, path: &str, key: &str) -> Option<String> {
-        self.entries
-            .iter()
-            .find_map(|entry| (entry.unknown_language_key)(path, key))
+        self.reserved_keys()
+            .find_map(|keys| (keys.unknown_language_key)(path, key))
     }
 
     fn rejected(&self, id: &str) -> Option<String> {
-        self.entries.iter().find_map(|entry| {
-            (entry.rejected_language_keys)()
+        self.reserved_keys().find_map(|keys| {
+            keys.rejected_language_keys
                 .iter()
                 .find(|(key, _)| *key == id)
                 .map(|(_, message)| (*message).to_owned())
@@ -143,9 +192,22 @@ pub fn normalize(settings: &Value) -> Result<Value, String> {
     normalize_with_policy(settings, Policy::new())
 }
 
-/// Normalize settings with provider capabilities from `B`.
+/// Normalize settings for `B`, including its [`Backend::standalone_reserved_keys`].
 pub fn normalize_for<B: Backend>(settings: &Value) -> Result<Value, String> {
-    normalize_with_policy(settings, Policy::new().with_backend::<B>())
+    let mut policy = Policy::new().with_backend::<B>();
+    policy.standalone = Some(Standalone {
+        reserved_keys: B::standalone_reserved_keys(),
+        foreign_builtin: false,
+    });
+    let normalized = settings::normalize_with_context(settings, FEATURES, &RULES, &mut policy)?;
+    if policy.standalone.is_some_and(|s| s.foreign_builtin) {
+        return Err(expected_only(B::LANGUAGE));
+    }
+    Ok(normalized)
+}
+
+pub(crate) fn expected_only(language: &str) -> String {
+    format!("expected only {language}.sql settings")
 }
 
 /// Normalize settings with a combined provider policy.
@@ -178,11 +240,28 @@ fn language_key(language: &mut Language<'_>, path: &str, key: &str, value: &mut 
     {
         return true;
     }
+    if entry.is_none()
+        && key == "templateSourcesDirectory"
+        && language
+            .context::<Policy>()
+            .is_some_and(|policy| policy.shared_languages.iter().any(|&(name, _)| name == id))
+    {
+        if !language.external() {
+            language.errors.push(format!(
+                "{path}.{key} requires `enableExternalTemplates` to be true"
+            ));
+        }
+        if value.as_str().is_none_or(|s| s.trim().is_empty()) {
+            language
+                .errors
+                .push(format!("{path}.{key} requires a nonempty path"));
+        }
+        return true;
+    }
     language.context::<Policy>().is_some_and(|policy| {
         policy
-            .entries
-            .iter()
-            .any(|entry| entry.language != id && (entry.exclusive_language_keys)().contains(&key))
+            .reserved_keys()
+            .any(|keys| keys.owner != id && keys.exclusive_language_keys.contains(&key))
     })
 }
 
@@ -198,13 +277,12 @@ fn language_finish(language: &mut Language<'_>, path: &str, config: &mut Value) 
         .context::<Policy>()
         .map(|policy| {
             policy
-                .entries
-                .iter()
-                .filter(|entry| entry.language != id)
-                .flat_map(|entry| {
-                    (entry.exclusive_language_keys)()
+                .reserved_keys()
+                .filter(|keys| keys.owner != id)
+                .flat_map(|keys| {
+                    keys.exclusive_language_keys
                         .iter()
-                        .map(move |key| (*key, entry.language))
+                        .map(move |key| (*key, keys.owner))
                 })
                 .collect()
         })
@@ -276,36 +354,47 @@ fn templates(
     path: &str,
     target: &Value,
     feature: &str,
-    policy: Option<PolicyEntry>,
+    backend: Option<PolicyEntry>,
+    shared: bool,
 ) -> bool {
     language.template_roots(path, target);
     let default = format!("classpath:{}/src/{feature}", language.id);
-    let provider_policy_required = policy.is_none()
-        && smithplates_codegen_core::strategy::LANGUAGES.contains(&language.id)
-        && target["templateDirectory"]
-            .as_str()
-            .is_none_or(|root| root.starts_with("classpath:"));
-    if provider_policy_required {
-        language.errors.push(format!(
-            "{path} requires provider settings policy for bundled or classpath templates; use settings::normalize_for::<B> or settings::normalize_with_policy"
-        ));
+    let root = target["templateDirectory"].as_str();
+    if shared {
+        if root.is_none() {
+            language.errors.push(format!(
+                "{path}: missing codegen output deck: {default}/outputs.json; specify `templateDirectory`"
+            ));
+        }
         return false;
     }
-    let available = policy.is_some_and(|policy| (policy.bundled_template)(feature));
-    if let Some(root) = target["templateDirectory"].as_str() {
+    let provider_policy_required = backend.is_none()
+        && smithplates_codegen_core::strategy::LANGUAGES.contains(&language.id)
+        && root.is_none_or(|root| root.starts_with("classpath:"));
+    if provider_policy_required {
+        if let Some(standalone) = language
+            .context::<Policy>()
+            .and_then(|policy| policy.standalone.as_mut())
+        {
+            // Report a language mismatch only if the settings are otherwise valid.
+            standalone.foreign_builtin = true;
+        } else {
+            language.errors.push(format!(
+                "{path} requires provider settings policy for bundled or classpath templates; use settings::normalize_for::<B> or settings::normalize_with_policy"
+            ));
+        }
+        return false;
+    }
+    let available = backend.is_some_and(|entry| (entry.bundled_template)(feature));
+    if let Some(root) = root {
         // Replacement decks supply their own defaults and variants.
         return available && root.trim_end_matches('/') == default;
     }
-    let bundled = available;
-    if !bundled {
+    if !available {
         language.errors.push(format!(
             "{path} requires `templateDirectory` because bundled templates are not available for '{}'; supported bundled languages: {}",
             language.id,
             smithplates_codegen_core::strategy::LANGUAGES.join(", ")
-        ));
-    } else if !available {
-        language.errors.push(format!(
-            "{path}: missing codegen output deck: {default}/outputs.json; specify `templateDirectory`"
         ));
     }
     available
@@ -330,7 +419,7 @@ fn check_locations_with_policy(
             })
             .collect();
         for entry in &policy.entries {
-            let Some(config) = languages.get(entry.language) else {
+            let Some(config) = languages.get(entry.keys.owner) else {
                 continue;
             };
             let Some(upgrades) = (entry.migration_output_directory)(&config["sql"]) else {
@@ -342,7 +431,7 @@ fn check_locations_with_policy(
                 if upgrades.starts_with(snapshot) || snapshot.starts_with(upgrades) {
                     errors.push(format!(
                         "smithplates.{}.sql.migrationDiff.outputDirectory must be separate from {language}.sql.{dialect}.migrationLocation",
-                        entry.language
+                        entry.keys.owner
                     ));
                 }
             }
@@ -360,11 +449,38 @@ fn check_locations_with_policy(
     }
 }
 
+fn check_sql_owners(
+    language: &mut Language<'_>,
+    path: &str,
+    sql: &Value,
+    reservations: &[ReservedKeys],
+    deferred: bool,
+) {
+    for keys in reservations {
+        if keys.owner == language.id {
+            continue;
+        }
+        for &(name, _) in keys.sql_fields {
+            if keys.deferred_sql_fields.contains(&name) == deferred && sql.get(name).is_some() {
+                language.errors.push(format!(
+                    "{path}.{name} is supported only for {}",
+                    keys.owner
+                ));
+            }
+        }
+    }
+}
+
 fn sql(language: &mut Language<'_>, path: &str, sql: &mut Value) {
-    let entries = language
-        .context::<Policy>()
-        .map(|policy| policy.entries.clone())
-        .unwrap_or_default();
+    let id = language.id;
+    let mut empty = Policy::new();
+    let policy = language.context::<Policy>().unwrap_or(&mut empty);
+    let reservations: Vec<_> = policy.reserved_keys().copied().collect();
+    let backend = policy.for_language(id);
+    let shared_namespace = match backend {
+        Some(_) => None,
+        None => policy.shared_namespace(id),
+    };
     let mut schema = vec![
         ("sqlite", Field::BLOCK),
         ("postgres", Field::BLOCK),
@@ -374,43 +490,33 @@ fn sql(language: &mut Language<'_>, path: &str, sql: &mut Value) {
         ("packageName", Field::TEXT),
         ("outputs", Field::ARRAY),
     ];
-    for entry in &entries {
-        for &(name, field) in (entry.sql_fields)() {
+    for keys in &reservations {
+        for &(name, field) in keys.sql_fields {
             if !schema.iter().any(|(key, _)| *key == name) {
                 schema.push((name, field));
             }
         }
     }
     language.fields(path, sql, &schema);
-    let policy = entries
-        .iter()
-        .find(|entry| entry.language == language.id)
-        .copied();
-    let bundled = templates(language, path, sql, "db", policy);
-    if sql["rootNamespace"].is_null()
-        && let Some(default) = policy.and_then(|policy| (policy.default_root_namespace)(sql))
-    {
-        sql["rootNamespace"] = default.into();
-    }
-    if let Some(entry) = policy {
+    let bundled = templates(
+        language,
+        path,
+        sql,
+        "db",
+        backend,
+        shared_namespace.is_some(),
+    );
+    let default_root_namespace = if sql["rootNamespace"].is_null() {
+        backend
+            .and_then(|entry| (entry.default_root_namespace)(sql))
+            .or(shared_namespace)
+    } else {
+        None
+    };
+    if let Some(entry) = backend {
         (entry.validate_sql)(language, path, sql, bundled);
     }
-    for entry in &entries {
-        if entry.language == language.id {
-            continue;
-        }
-        for &(name, _) in (entry.sql_fields)() {
-            if (entry.deferred_sql_fields)().contains(&name) {
-                continue;
-            }
-            if sql.get(name).is_some() {
-                language.errors.push(format!(
-                    "{path}.{name} is supported only for {}",
-                    entry.language
-                ));
-            }
-        }
-    }
+    check_sql_owners(language, path, sql, &reservations, false);
     for key in DIALECTS {
         let Some(dialect) = sql.get_mut(key) else {
             continue;
@@ -435,26 +541,17 @@ fn sql(language: &mut Language<'_>, path: &str, sql: &mut Value) {
             _ => (),
         }
     }
-    if let Some(entry) = policy {
+    if let Some(entry) = backend {
         (entry.validate_sql_post)(language, path, sql);
     }
-    for entry in &entries {
-        if entry.language == language.id {
-            continue;
-        }
-        for &(name, _) in (entry.sql_fields)() {
-            if !(entry.deferred_sql_fields)().contains(&name) {
-                continue;
-            }
-            if sql.get(name).is_some() {
-                language.errors.push(format!(
-                    "{path}.{name} is supported only for {}",
-                    entry.language
-                ));
-            }
-        }
-    }
+    check_sql_owners(language, path, sql, &reservations, true);
     language.outputs(path, sql, &[], |_, _, _| {});
+    // Preserve serialized key order and any namespace supplied by the backend.
+    if let Some(default) = default_root_namespace
+        && sql["rootNamespace"].is_null()
+    {
+        sql["rootNamespace"] = default.into();
+    }
 }
 
 #[cfg(test)]
@@ -486,8 +583,38 @@ mod tests {
             feature == "db"
         }
 
-        fn default_root_namespace(_sql: &Value) -> Option<&'static str> {
-            Some("generated")
+        fn default_root_namespace(sql: &Value) -> Option<&'static str> {
+            sql["packageName"].is_null().then_some("generated")
+        }
+
+        fn validate_sql(_: &mut Language<'_>, _: &str, sql: &mut Value, _: bool) {
+            sql["packageName"] = "example".into();
+        }
+
+        fn validate_sql_post(_: &mut Language<'_>, _: &str, sql: &mut Value) {
+            sql["openTelemetry"] = json!({"enabled": false});
+        }
+    }
+
+    #[test]
+    fn default_namespace_follows_provider_fields_while_explicit_namespace_stays_in_place() {
+        let outputs = json!([{"sourceOutputDir": "src", "testOutputDir": "tests"}]);
+        for input in [
+            json!({"outputs": outputs}),
+            json!({"rootNamespace": "mine", "outputs": outputs}),
+        ] {
+            let normalized =
+                normalize_for::<CustomBackend>(&json!({"custom": {"sql": input}})).unwrap();
+            let mut expected = input;
+            expected["packageName"] = "example".into();
+            expected["openTelemetry"] = json!({"enabled": false});
+            if expected["rootNamespace"].is_null() {
+                expected["rootNamespace"] = "generated".into();
+            }
+            assert_eq!(
+                normalized["custom"]["sql"].to_string(),
+                expected.to_string()
+            );
         }
     }
 
