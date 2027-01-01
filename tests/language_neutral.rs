@@ -543,6 +543,53 @@ fn rust_backend_can_plan_and_render_multiple_services() {
 }
 
 #[test]
+fn host_checks_run_on_selected_services_and_shared_decks() {
+    use smithplates_sql_core::{
+        Capabilities, Strategy,
+        planner::{Schema, Target},
+    };
+
+    let tmp = tempfile::tempdir().unwrap();
+    let input = smithplates_sql_core::model::normalize(&model()).unwrap();
+    let mut config = bundled_config("rust");
+    let mut result = Generation::default();
+    let schema = Schema::extract(&input, &config["rust"]["sql"], tmp.path(), &mut result).unwrap();
+    let strategy = Strategy::new("rust").unwrap();
+    let checks = Capabilities::for_backend::<BundledBackend>()
+        .with_service_check(|count| {
+            if count > 1 {
+                Err("multiple services".into())
+            } else {
+                Ok(())
+            }
+        })
+        .with_shared_override(|_, original| Err(format!("protected {}", original.id)));
+    let run = |settings: &Value| {
+        let target = Target {
+            language: "rust",
+            settings,
+            root: tmp.path(),
+            strategy: &strategy,
+            asset: BundledBackend::asset,
+            include: |_, _| true,
+            protection: None,
+        };
+        schema
+            .render(
+                &target,
+                checks,
+                &mut Generation::default(),
+                &mut None,
+                |_, _, _| panic!("host checks must run before rendering"),
+            )
+            .unwrap_err()
+    };
+    assert_eq!(run(&config["rust"]), "multiple services");
+    config["rust"]["sql"]["outputs"][0]["services"] = json!(["example#First"]);
+    assert_eq!(run(&config["rust"]), "protected report");
+}
+
+#[test]
 fn bundled_provider_uses_bundled_strategy_without_template_directory() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
