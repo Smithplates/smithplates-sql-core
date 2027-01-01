@@ -4,6 +4,7 @@
 import copy
 import gzip
 import hashlib
+import io
 import json
 import os
 import re
@@ -12,7 +13,9 @@ import sys
 import tarfile
 import tempfile
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import model_package as package  # noqa: E402
@@ -136,6 +139,74 @@ class PackageTests(unittest.TestCase):
                     archive.extractfile(member).read(),
                     (second / staged_name).read_bytes(),
                 )
+
+    def test_release_stages_only_deterministic_registry_assets(self):
+        first = self.root / "first"
+        second = self.root / "second"
+        first.mkdir()
+        with redirect_stdout(None):
+            self.assertEqual(package.main(["release", str(first)]), 0)
+        reversed_models = dict(reversed(self.canonical.items()))
+        with patch.object(package, "load_canonical_models", return_value=reversed_models):
+            package.release(second)
+
+        manifest = package.read_json(first / "rusty-smithy.json")
+        self.assertEqual(
+            set(manifest),
+            {"schemaVersion", "name", "authors", "description", "version", "models"},
+        )
+        self.assertEqual(manifest["schemaVersion"], 1)
+        self.assertEqual(manifest["name"], package.PACKAGE_NAME)
+        self.assertEqual(manifest["authors"], ["Smithplates contributors"])
+        self.assertTrue(manifest["description"].strip())
+        self.assertEqual(manifest["version"], package.repo_version())
+        self.assertEqual(
+            manifest["models"],
+            [
+                {"asset": name, "sha256": hashlib.sha256(self.canonical[name]).hexdigest()}
+                for name in EXPECTED_MODELS
+            ],
+        )
+        files = {**self.canonical, "rusty-smithy.json": package.json_bytes(manifest)}
+        self.assertEqual(set(self.root.iterdir()), {first, second})
+        for directory in (first, second):
+            self.assertEqual({p.name for p in directory.iterdir()}, set(files))
+            for name, data in files.items():
+                path = directory / name
+                self.assertTrue(path.is_file() and not path.is_symlink())
+                self.assertEqual(path.read_bytes(), data)
+                if os.name != "nt":
+                    self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o644)
+                    self.assertEqual(path.stat().st_mtime, 0)
+
+    def test_release_keeps_internal_packages_separate(self):
+        directory = self.staged()
+        with self.assertRaisesRegex(ValueError, "not empty"):
+            package.release(directory)
+        package.verify_package(directory, version=VERSION, canonical_models=self.canonical)
+        upload = self.root / "upload"
+        for args in (["--version", VERSION], ["--archive"]):
+            with self.subTest(args=args), redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit) as error:
+                    package.main(["release", str(upload), *args])
+                self.assertEqual(error.exception.code, 2)
+        package.release(upload)
+        with self.assertRaisesRegex(ValueError, "unexpected or missing"):
+            package.verify_package(upload)
+
+    def test_release_rejects_invalid_models_and_symlink_output(self):
+        upload = self.root / "upload"
+        invalid = {**self.canonical, EXPECTED_MODELS[0]: b""}
+        with patch.object(package, "load_canonical_models", return_value=invalid):
+            with self.assertRaisesRegex(ValueError, "Smithy.*version"):
+                package.release(upload)
+        self.assertFalse(upload.exists())
+        target = self.root / "target"
+        target.mkdir()
+        upload.symlink_to(target, target_is_directory=True)
+        with self.assertRaisesRegex(ValueError, "expected an output directory"):
+            package.release(upload)
+        self.assertEqual(list(target.iterdir()), [])
 
     def test_rejects_missing_extra_renamed_and_tampered_assets(self):
         cases = []
