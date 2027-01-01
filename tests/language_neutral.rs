@@ -183,6 +183,10 @@ impl Backend for CustomBackend {
         })
     }
 
+    fn standalone_shared_languages() -> &'static [(&'static str, &'static str)] {
+        &[("shared", "models")]
+    }
+
     fn render(
         &mut self,
         output: Output<'_>,
@@ -496,6 +500,20 @@ fn standalone_requests_report_foreign_builtin_only_after_settings_checks() {
             &format!("smithplates.{id}.sql requires at least one entry in `outputs`"),
         );
     }
+    let mut shared = bundled_config("Shared");
+    let missing = "smithplates.Shared.sql: missing codegen output deck: classpath:Shared/src/db/outputs.json; specify `templateDirectory`";
+    check(&shared, missing);
+    shared["Shared"]["sql"]["outputs"] = json!([]);
+    check(
+        &shared,
+        &format!("{missing}\nsmithplates.Shared.sql requires at least one entry in `outputs`"),
+    );
+    let composed = Policy::new().with_backend::<CustomBackend>();
+    assert!(
+        settings::normalize_with_policy(&bundled_config("Shared"), composed)
+            .unwrap_err()
+            .contains("bundled templates are not available")
+    );
 }
 
 #[test]

@@ -82,6 +82,9 @@ location checks, forward-migration identity and no-op CLI detection.
 `Schema::render`, `Schema::extract_with_capabilities` and `deck::compose`
 require explicit `Capabilities::for_backend::<B>()` provider policy. Pin
 compatible revisions of the core and providers together.
+Hosts sharing classpath decks can add `Capabilities::with_shared_override`
+to check overrides after the backend check, and `with_service_check` to
+validate the selected service count before loading a deck.
 
 ### Settings policies
 
@@ -99,7 +102,8 @@ compatible revisions of the core and providers together.
   ignoring ASCII case. The SQL block requires `templateDirectory` and defaults
   `rootNamespace` to `generated`. Only the exact shared spelling accepts
   `templateSourcesDirectory`; it requires `enableExternalTemplates: true`
-  and a nonempty path.
+  and a nonempty path. `Backend::standalone_shared_languages()` supplies
+  these pairs when normalizing for a single backend.
 
 ## Forward migrations
 

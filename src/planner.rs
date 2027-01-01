@@ -37,6 +37,12 @@ pub trait Backend: Default {
         None
     }
 
+    /// Shared model languages and namespace defaults recognized by the
+    /// standalone settings reader. Hosts register their own shared languages.
+    fn standalone_shared_languages() -> &'static [(&'static str, &'static str)] {
+        &[]
+    }
+
     /// Whether an output entry without matching services may still render.
     fn allows_service_less_output(_settings: &Value) -> bool {
         false

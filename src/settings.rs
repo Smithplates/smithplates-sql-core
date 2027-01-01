@@ -195,6 +195,9 @@ pub fn normalize(settings: &Value) -> Result<Value, String> {
 /// Normalize settings for `B`, including its [`Backend::standalone_reserved_keys`].
 pub fn normalize_for<B: Backend>(settings: &Value) -> Result<Value, String> {
     let mut policy = Policy::new().with_backend::<B>();
+    policy
+        .shared_languages
+        .extend_from_slice(B::standalone_shared_languages());
     policy.standalone = Some(Standalone {
         reserved_keys: B::standalone_reserved_keys(),
         foreign_builtin: false,
@@ -513,6 +516,9 @@ fn sql(language: &mut Language<'_>, path: &str, sql: &mut Value) {
     } else {
         None
     };
+    if let Some(default) = default_root_namespace {
+        sql["rootNamespace"] = default.into();
+    }
     if let Some(entry) = backend {
         (entry.validate_sql)(language, path, sql, bundled);
     }
@@ -546,11 +552,14 @@ fn sql(language: &mut Language<'_>, path: &str, sql: &mut Value) {
     }
     check_sql_owners(language, path, sql, &reservations, true);
     language.outputs(path, sql, &[], |_, _, _| {});
-    // Preserve serialized key order and any namespace supplied by the backend.
+    // Both validation hooks see the default. Serialize it after their fields,
+    // leaving explicit or provider-modified namespaces in place.
     if let Some(default) = default_root_namespace
-        && sql["rootNamespace"].is_null()
+        && sql["rootNamespace"] == default
+        && let Some(fields) = sql.as_object_mut()
+        && let Some(namespace) = fields.shift_remove("rootNamespace")
     {
-        sql["rootNamespace"] = default.into();
+        fields.insert("rootNamespace".into(), namespace);
     }
 }
 
@@ -588,10 +597,12 @@ mod tests {
         }
 
         fn validate_sql(_: &mut Language<'_>, _: &str, sql: &mut Value, _: bool) {
+            assert!(sql["rootNamespace"].is_string());
             sql["packageName"] = "example".into();
         }
 
         fn validate_sql_post(_: &mut Language<'_>, _: &str, sql: &mut Value) {
+            assert!(sql["rootNamespace"].is_string());
             sql["openTelemetry"] = json!({"enabled": false});
         }
     }
