@@ -9,7 +9,7 @@ use smithplates_sql_core::{
     deck::Source,
     namespace,
     planner::Inspection,
-    settings::{self, Policy, ReservedKeys},
+    settings::{self, Policy, Validation},
 };
 use std::{collections::BTreeMap, fs, path::Path};
 
@@ -165,9 +165,8 @@ impl Backend for CustomBackend {
         Some("generated")
     }
 
-    fn standalone_reserved_keys() -> Option<ReservedKeys> {
-        Some(ReservedKeys {
-            owner: "peer",
+    fn standalone_diagnostics() -> Option<Validation> {
+        Some(Validation {
             sql_fields: &[
                 ("late", Field::BLOCK),
                 ("early", Field::BLOCK),
@@ -180,6 +179,14 @@ impl Backend for CustomBackend {
                 (key == "misplaced").then(|| format!("{path}.{key} belongs under peer"))
             },
             rejected_language_keys: &[("peerOnly", "put peerOnly under peer")],
+            validate_sql: |language, path, sql, _| {
+                if sql["early"]["enabled"].is_string() {
+                    language
+                        .errors
+                        .push(format!("{path}.early.enabled must be a boolean"));
+                }
+            },
+            ..Validation::for_backend::<PeerBackend>()
         })
     }
 
@@ -457,7 +464,24 @@ fn standalone_reservations_preserve_language_field_and_dialect_diagnostic_order(
 }
 
 #[test]
-fn standalone_reservations_do_not_install_a_backend_or_leak_into_composed_policies() {
+fn standalone_diagnostics_validate_nested_fields_without_installing_a_renderer() {
+    let mut peer = external_config("peer");
+    peer["peer"]["sql"]["early"] = json!({"enabled":"yes"});
+    let err = smithplates_sql_core::generate::<CustomBackend>(&model(), &peer, Path::new("."))
+        .unwrap_err();
+    assert_eq!(err.stage, "settings");
+    assert_eq!(
+        err.message,
+        "smithplates.peer.sql.early.enabled must be a boolean"
+    );
+    peer["peer"]["sql"]["early"]["enabled"] = true.into();
+    let err = smithplates_sql_core::generate::<CustomBackend>(&model(), &peer, Path::new("."))
+        .unwrap_err();
+    assert_eq!(err.message, "expected only custom.sql settings");
+}
+
+#[test]
+fn standalone_diagnostics_do_not_leak_into_composed_policies() {
     for config in [bundled_config("peer"), external_config("peer")] {
         assert_eq!(
             settings::normalize_for::<CustomBackend>(&config),

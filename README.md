@@ -89,12 +89,13 @@ validate the selected service count before loading a deck.
 ### Settings policies
 
 - `settings::normalize_for::<B>` uses one backend. Its optional
-  `Backend::standalone_reserved_keys()` supplies `settings::ReservedKeys` for
-  diagnostics about another provider's fields. This adds no templates,
-  namespace defaults or provider validation hooks for that language.
+  `Backend::standalone_diagnostics()` supplies another language's
+  `settings::Validation` for checking a shared input. Invalid nested fields
+  and location conflicts are reported before a language mismatch.
+  Only `B` can render output.
 - `settings::normalize_with_policy` combines backends registered with
   `Policy::with_backend::<B>()`. Each contributes its own fields and
-  diagnostics. Standalone reservations are ignored. Generic `settings::normalize`
+  diagnostics. Standalone hooks are ignored. Generic `settings::normalize`
   rejects bundled languages that require provider policy.
 - `Policy::with_shared_language("example", "generated")` lets a host recognize
   a shared model deck without a SQL renderer. An exact backend ID always wins,

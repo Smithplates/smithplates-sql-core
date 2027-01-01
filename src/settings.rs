@@ -6,9 +6,9 @@ use smithplates_codegen_core::settings::{
 };
 use std::{any::Any, path::Path};
 
-/// Settings metadata used for diagnostics without registering a renderer.
+/// A language's settings rules, independent of its renderer and assets.
 #[derive(Clone, Copy)]
-pub struct ReservedKeys {
+pub struct Validation {
     /// Language ID used in ownership diagnostics.
     pub owner: &'static str,
     /// SQL field names and their generic field checks.
@@ -23,32 +23,49 @@ pub struct ReservedKeys {
     pub unknown_language_key: fn(&str, &str) -> Option<String>,
     /// Reserved top-level language IDs and their diagnostics.
     pub rejected_language_keys: &'static [(&'static str, &'static str)],
+    /// Whether the provider supplies the requested feature deck.
+    pub bundled_template: fn(&str) -> bool,
+    /// Namespace default for a SQL target, if any.
+    pub default_root_namespace: fn(&Value) -> Option<&'static str>,
+    /// Validate before dialect checks.
+    pub validate_sql: fn(&mut Language<'_>, &str, &mut Value, bool),
+    /// Validate after dialect checks.
+    pub validate_sql_post: fn(&mut Language<'_>, &str, &mut Value),
+    /// Handle a language-level field.
+    pub language_key: fn(&mut Language<'_>, &str, &str, &mut Value) -> bool,
+    /// Validate the complete language block.
+    pub validate_language: fn(&mut Language<'_>, &str, &mut Value),
+    /// Directory to check for overlap with other migrations.
+    pub migration_output_directory: fn(&Value) -> Option<String>,
 }
 
-#[derive(Clone, Copy)]
-struct PolicyEntry {
-    keys: ReservedKeys,
-    bundled_template: fn(&str) -> bool,
-    default_root_namespace: fn(&Value) -> Option<&'static str>,
-    validate_sql: fn(&mut Language<'_>, &str, &mut Value, bool),
-    validate_sql_post: fn(&mut Language<'_>, &str, &mut Value),
-    language_key: fn(&mut Language<'_>, &str, &str, &mut Value) -> bool,
-    validate_language: fn(&mut Language<'_>, &str, &mut Value),
-    migration_output_directory: fn(&Value) -> Option<String>,
-}
-
-#[derive(Clone, Copy)]
-struct Standalone {
-    reserved_keys: Option<ReservedKeys>,
-    foreign_builtin: bool,
+impl Validation {
+    pub fn for_backend<B: Backend>() -> Self {
+        Self {
+            owner: B::LANGUAGE,
+            sql_fields: B::sql_fields(),
+            deferred_sql_fields: B::deferred_sql_fields(),
+            exclusive_language_keys: B::exclusive_language_keys(),
+            language_expected: B::language_expected(),
+            unknown_language_key: B::unknown_language_key,
+            rejected_language_keys: B::rejected_language_keys(),
+            bundled_template: B::bundled_template,
+            default_root_namespace: B::default_root_namespace,
+            validate_sql: B::validate_sql,
+            validate_sql_post: B::validate_sql_post,
+            language_key: B::language_key,
+            validate_language: B::validate_language,
+            migration_output_directory: B::migration_output_directory,
+        }
+    }
 }
 
 /// Settings for SQL backends and languages with only a shared model deck.
 #[derive(Clone, Default)]
 pub struct Policy {
-    entries: Vec<PolicyEntry>,
+    entries: Vec<Validation>,
     shared_languages: Vec<(&'static str, &'static str)>,
-    standalone: Option<Standalone>,
+    standalone: bool,
 }
 
 impl Policy {
@@ -57,24 +74,7 @@ impl Policy {
     }
 
     pub fn with_backend<B: Backend>(mut self) -> Self {
-        self.entries.push(PolicyEntry {
-            keys: ReservedKeys {
-                owner: B::LANGUAGE,
-                sql_fields: B::sql_fields(),
-                deferred_sql_fields: B::deferred_sql_fields(),
-                exclusive_language_keys: B::exclusive_language_keys(),
-                language_expected: B::language_expected(),
-                unknown_language_key: B::unknown_language_key,
-                rejected_language_keys: B::rejected_language_keys(),
-            },
-            bundled_template: B::bundled_template,
-            default_root_namespace: B::default_root_namespace,
-            validate_sql: B::validate_sql,
-            validate_sql_post: B::validate_sql_post,
-            language_key: B::language_key,
-            validate_language: B::validate_language,
-            migration_output_directory: B::migration_output_directory,
-        });
+        self.entries.push(Validation::for_backend::<B>());
         self
     }
 
@@ -92,19 +92,11 @@ impl Policy {
         self
     }
 
-    fn for_language(&self, language: &str) -> Option<PolicyEntry> {
+    fn for_language(&self, language: &str) -> Option<Validation> {
         self.entries
             .iter()
-            .find(|entry| entry.keys.owner == language)
+            .find(|entry| entry.owner == language)
             .copied()
-    }
-
-    fn reserved_keys(&self) -> impl Iterator<Item = &ReservedKeys> {
-        self.entries.iter().map(|entry| &entry.keys).chain(
-            self.standalone
-                .as_ref()
-                .and_then(|s| s.reserved_keys.as_ref()),
-        )
     }
 
     fn shared_namespace(&self, language: &str) -> Option<&'static str> {
@@ -115,19 +107,21 @@ impl Policy {
 
     fn expected(&self) -> Option<String> {
         let expected: Vec<_> = self
-            .reserved_keys()
+            .entries
+            .iter()
             .filter_map(|keys| keys.language_expected)
             .collect();
         (!expected.is_empty()).then(|| expected.join(", "))
     }
 
     fn unknown(&self, path: &str, key: &str) -> Option<String> {
-        self.reserved_keys()
+        self.entries
+            .iter()
             .find_map(|keys| (keys.unknown_language_key)(path, key))
     }
 
     fn rejected(&self, id: &str) -> Option<String> {
-        self.reserved_keys().find_map(|keys| {
+        self.entries.iter().find_map(|keys| {
             keys.rejected_language_keys
                 .iter()
                 .find(|(key, _)| *key == id)
@@ -192,18 +186,22 @@ pub fn normalize(settings: &Value) -> Result<Value, String> {
     normalize_with_policy(settings, Policy::new())
 }
 
-/// Normalize settings for `B`, including its [`Backend::standalone_reserved_keys`].
+/// Normalize settings for `B`, including its [`Backend::standalone_diagnostics`].
 pub fn normalize_for<B: Backend>(settings: &Value) -> Result<Value, String> {
     let mut policy = Policy::new().with_backend::<B>();
+    policy.standalone = true;
+    if let Some(validation) = B::standalone_diagnostics() {
+        policy.entries.push(validation);
+    }
     policy
         .shared_languages
         .extend_from_slice(B::standalone_shared_languages());
-    policy.standalone = Some(Standalone {
-        reserved_keys: B::standalone_reserved_keys(),
-        foreign_builtin: false,
-    });
     let normalized = settings::normalize_with_context(settings, FEATURES, &RULES, &mut policy)?;
-    if policy.standalone.is_some_and(|s| s.foreign_builtin) {
+    // Preserve field and location errors before checking the selected language.
+    if smithplates_codegen_core::strategy::LANGUAGES
+        .iter()
+        .any(|&id| id != B::LANGUAGE && normalized.get(id).is_some())
+    {
         return Err(expected_only(B::LANGUAGE));
     }
     Ok(normalized)
@@ -263,7 +261,8 @@ fn language_key(language: &mut Language<'_>, path: &str, key: &str, value: &mut 
     }
     language.context::<Policy>().is_some_and(|policy| {
         policy
-            .reserved_keys()
+            .entries
+            .iter()
             .any(|keys| keys.owner != id && keys.exclusive_language_keys.contains(&key))
     })
 }
@@ -280,7 +279,8 @@ fn language_finish(language: &mut Language<'_>, path: &str, config: &mut Value) 
         .context::<Policy>()
         .map(|policy| {
             policy
-                .reserved_keys()
+                .entries
+                .iter()
                 .filter(|keys| keys.owner != id)
                 .flat_map(|keys| {
                     keys.exclusive_language_keys
@@ -357,7 +357,7 @@ fn templates(
     path: &str,
     target: &Value,
     feature: &str,
-    backend: Option<PolicyEntry>,
+    backend: Option<Validation>,
     shared: bool,
 ) -> bool {
     language.template_roots(path, target);
@@ -375,13 +375,10 @@ fn templates(
         && smithplates_codegen_core::strategy::LANGUAGES.contains(&language.id)
         && root.is_none_or(|root| root.starts_with("classpath:"));
     if provider_policy_required {
-        if let Some(standalone) = language
+        if !language
             .context::<Policy>()
-            .and_then(|policy| policy.standalone.as_mut())
+            .is_some_and(|policy| policy.standalone)
         {
-            // Report a language mismatch only if the settings are otherwise valid.
-            standalone.foreign_builtin = true;
-        } else {
             language.errors.push(format!(
                 "{path} requires provider settings policy for bundled or classpath templates; use settings::normalize_for::<B> or settings::normalize_with_policy"
             ));
@@ -422,7 +419,7 @@ fn check_locations_with_policy(
             })
             .collect();
         for entry in &policy.entries {
-            let Some(config) = languages.get(entry.keys.owner) else {
+            let Some(config) = languages.get(entry.owner) else {
                 continue;
             };
             let Some(upgrades) = (entry.migration_output_directory)(&config["sql"]) else {
@@ -434,7 +431,7 @@ fn check_locations_with_policy(
                 if upgrades.starts_with(snapshot) || snapshot.starts_with(upgrades) {
                     errors.push(format!(
                         "smithplates.{}.sql.migrationDiff.outputDirectory must be separate from {language}.sql.{dialect}.migrationLocation",
-                        entry.keys.owner
+                        entry.owner
                     ));
                 }
             }
@@ -456,7 +453,7 @@ fn check_sql_owners(
     language: &mut Language<'_>,
     path: &str,
     sql: &Value,
-    reservations: &[ReservedKeys],
+    reservations: &[Validation],
     deferred: bool,
 ) {
     for keys in reservations {
@@ -478,7 +475,7 @@ fn sql(language: &mut Language<'_>, path: &str, sql: &mut Value) {
     let id = language.id;
     let mut empty = Policy::new();
     let policy = language.context::<Policy>().unwrap_or(&mut empty);
-    let reservations: Vec<_> = policy.reserved_keys().copied().collect();
+    let reservations = policy.entries.clone();
     let backend = policy.for_language(id);
     let shared_namespace = match backend {
         Some(_) => None,

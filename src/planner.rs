@@ -111,9 +111,9 @@ pub trait Backend: Default {
         &[]
     }
 
-    /// Diagnose keys owned by another provider in standalone settings.
-    /// Combined policies use only their registered backends' own keys.
-    fn standalone_reserved_keys() -> Option<crate::settings::ReservedKeys> {
+    /// Validate another language before rejecting a standalone request.
+    /// This never selects a renderer. Combined hosts register their own policies.
+    fn standalone_diagnostics() -> Option<crate::settings::Validation> {
         None
     }
 
