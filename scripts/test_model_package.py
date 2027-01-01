@@ -5,6 +5,7 @@ import copy
 import gzip
 import hashlib
 import json
+import os
 import re
 import stat
 import sys
@@ -81,13 +82,15 @@ class PackageTests(unittest.TestCase):
             self.assertEqual(
                 entry["sha256"], inventory["assets"][name]["sha256"]
             )
-            mode = stat.S_IMODE((directory / name).stat().st_mode)
-            self.assertEqual(mode, 0o644)
-            self.assertEqual(int((directory / name).stat().st_mtime), 0)
+            if os.name != "nt":
+                mode = stat.S_IMODE((directory / name).stat().st_mode)
+                self.assertEqual(mode, 0o644)
+                self.assertEqual(int((directory / name).stat().st_mtime), 0)
         for name in (package.INVENTORY, package.MANIFEST):
             path = directory / name
-            self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o644)
-            self.assertEqual(int(path.stat().st_mtime), 0)
+            if os.name != "nt":
+                self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o644)
+                self.assertEqual(int(path.stat().st_mtime), 0)
             self.assertEqual(
                 path.read_text(encoding="utf-8"),
                 json.dumps(package.read_json(path), indent=2, sort_keys=True) + "\n",
@@ -101,10 +104,11 @@ class PackageTests(unittest.TestCase):
         second = self.staged("second")
         for name in (package.INVENTORY, package.MANIFEST, *EXPECTED_MODELS):
             self.assertEqual((first / name).read_bytes(), (second / name).read_bytes())
-            self.assertEqual(
-                stat.S_IMODE((first / name).stat().st_mode),
-                stat.S_IMODE((second / name).stat().st_mode),
-            )
+            if os.name != "nt":
+                self.assertEqual(
+                    stat.S_IMODE((first / name).stat().st_mode),
+                    stat.S_IMODE((second / name).stat().st_mode),
+                )
         archive_one = package.archive_package(
             first, version=VERSION, destination=self.root / "one.tar.gz"
         )
@@ -191,6 +195,23 @@ class PackageTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "canonical traits/models"):
             package.verify_package(
                 directory, version=VERSION, canonical_models=self.canonical
+            )
+        archive = self.root / "tampered.tar.gz"
+        with self.assertRaisesRegex(ValueError, "canonical traits/models"):
+            package.archive_package(
+                directory, version=VERSION, destination=archive
+            )
+        self.assertFalse(archive.exists())
+
+    def test_rejects_fifo_archive_destination(self):
+        if not hasattr(os, "mkfifo"):
+            self.skipTest("POSIX FIFO not available")
+        directory = self.staged()
+        destination = self.root / "fifo.tar.gz"
+        os.mkfifo(destination)
+        with self.assertRaisesRegex(ValueError, "invalid archive destination"):
+            package.archive_package(
+                directory, version=VERSION, destination=destination
             )
 
     def test_rejects_duplicate_json_keys_and_unsafe_names(self):
@@ -365,6 +386,42 @@ class PackageTests(unittest.TestCase):
                 ValueError, message
             ):
                 package.validate_models(models)
+
+    def test_ignores_fake_headers_in_comments_and_text_blocks(self):
+        first = EXPECTED_MODELS[0]
+        text = self.canonical[first].decode("utf-8")
+        missing_version = text.replace('$version: "2.0"', "", 1)
+        fake_version = (
+            f'/*\n$version: "2.0"\nnamespace {package.NAMESPACE}\n*/\n'
+            + missing_version
+        )
+        with self.assertRaisesRegex(ValueError, "version"):
+            package.validate_models(
+                {**self.canonical, first: fake_version.encode("utf-8")}
+            )
+        missing_namespace = text.replace(
+            f"namespace {package.NAMESPACE}", "", 1
+        )
+        fake_namespace = (
+            f"/*\nnamespace {package.NAMESPACE}\n*/\n" + missing_namespace
+        )
+        with self.assertRaisesRegex(ValueError, "namespace"):
+            package.validate_models(
+                {**self.canonical, first: fake_namespace.encode("utf-8")}
+            )
+        fake_use = text + '\n/*\nuse smithy.api#NoSuchTrait\n*/\n'
+        package.validate_models(
+            {**self.canonical, first: fake_use.encode("utf-8")}
+        )
+        fake_header_in_doc = (
+            text
+            + '\n/// documentation\n@documentation("""\n$version: "2.0"\n'
+            + 'namespace example.bad\nuse smithy.api#NoSuchTrait\n""")\n'
+            + "structure DocumentationProbe {}\n"
+        )
+        package.validate_models(
+            {**self.canonical, first: fake_header_in_doc.encode("utf-8")}
+        )
 
     def test_repository_version_matches_staged_version(self):
         version = package.repo_version()

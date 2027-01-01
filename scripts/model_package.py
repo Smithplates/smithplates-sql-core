@@ -13,6 +13,7 @@ import io
 import json
 import os
 import re
+import stat
 import sys
 import tarfile
 import tomllib
@@ -258,6 +259,89 @@ def load_canonical_models(root: Path = ROOT) -> dict[str, bytes]:
     return models
 
 
+def strip_comments(text: str) -> str:
+    """Remove Smithy comments while preserving strings and newlines."""
+    out = []
+    i = 0
+    size = len(text)
+    while i < size:
+        char = text[i]
+        if char == "/" and i + 1 < size and text[i + 1] == "/":
+            while i < size and text[i] != "\n":
+                i += 1
+            continue
+        if char == "/" and i + 1 < size and text[i + 1] == "*":
+            i += 2
+            while i + 1 < size and not (text[i] == "*" and text[i + 1] == "/"):
+                if text[i] == "\n":
+                    out.append("\n")
+                i += 1
+            if i + 1 >= size:
+                raise ValueError("unterminated block comment")
+            i += 2
+            continue
+        if text.startswith('"""', i):
+            out.append('"""')
+            i += 3
+            while i < size:
+                if text.startswith('"""', i):
+                    out.append('"""')
+                    i += 3
+                    break
+                out.append(text[i])
+                if text[i] == "\\" and i + 1 < size:
+                    i += 1
+                    out.append(text[i])
+                i += 1
+            else:
+                raise ValueError("unterminated text block")
+            continue
+        if char == '"':
+            out.append('"')
+            i += 1
+            while i < size and text[i] != '"':
+                out.append(text[i])
+                if text[i] == "\\" and i + 1 < size:
+                    i += 1
+                    out.append(text[i])
+                i += 1
+            if i >= size:
+                raise ValueError("unterminated string")
+            out.append('"')
+            i += 1
+            continue
+        out.append(char)
+        i += 1
+    return "".join(out)
+
+
+def mask_multiline_strings(text: str) -> str:
+    """Blank text-block bodies so fake directives cannot look like headers."""
+    out = []
+    i = 0
+    size = len(text)
+    while i < size:
+        if text.startswith('"""', i):
+            out.append('"""')
+            i += 3
+            while i < size:
+                if text.startswith('"""', i):
+                    out.append('"""')
+                    i += 3
+                    break
+                out.append("\n" if text[i] == "\n" else " ")
+                if text[i] == "\\" and i + 1 < size:
+                    i += 1
+                    out.append("\n" if text[i] == "\n" else " ")
+                i += 1
+            else:
+                raise ValueError("unterminated text block")
+            continue
+        out.append(text[i])
+        i += 1
+    return "".join(out)
+
+
 def clean_source(text: str) -> str:
     """Remove Smithy comments and string bodies while preserving line structure."""
     out = []
@@ -325,15 +409,16 @@ def validate_models(models: dict[str, bytes]) -> None:
             raise ValueError(f"{name}: model is not UTF-8") from error
         if "\r" in text or "\0" in text:
             raise ValueError(f"{name}: expected LF text without NUL bytes")
-        versions = re.findall(r'(?m)^\$version\s*:\s*"([^"]+)"\s*$', text)
+        header_text = mask_multiline_strings(strip_comments(text))
+        versions = re.findall(r'(?m)^\$version\s*:\s*"([^"]+)"\s*$', header_text)
         if versions != ["2.0"]:
             raise ValueError(f"{name}: expected one Smithy $version: \"2.0\"")
-        namespaces = re.findall(r"(?m)^namespace\s+([A-Za-z0-9_.]+)\s*$", text)
+        namespaces = re.findall(r"(?m)^namespace\s+([A-Za-z0-9_.]+)\s*$", header_text)
         if namespaces != [NAMESPACE]:
             raise ValueError(f"{name}: expected one namespace {NAMESPACE}")
         uses: set[str] = set()
         for namespace, shape in re.findall(
-            r"(?m)^use\s+([A-Za-z0-9_.]+)#([A-Za-z_][A-Za-z0-9_]*)\s*$", text
+            r"(?m)^use\s+([A-Za-z0-9_.]+)#([A-Za-z_][A-Za-z0-9_]*)\s*$", header_text
         ):
             target = f"{namespace}#{shape}"
             if target in uses:
@@ -341,7 +426,7 @@ def validate_models(models: dict[str, bytes]) -> None:
             if namespace == "smithy.api" and shape not in PRELUDE_SHAPES:
                 raise ValueError(f"{name}: unknown smithy.api import {target}")
             uses.add(target)
-        code = clean_source(text)
+        code = clean_source(header_text)
         stack = []
         pairs = {")": "(", "]": "[", "}": "{"}
         depth_at = [0] * len(code)
@@ -604,13 +689,22 @@ def archive_package(
     *,
     version: str | None = None,
     destination: Path | None = None,
+    canonical_models: dict[str, bytes] | None = None,
 ) -> Path:
-    manifest = verify_package(directory, version=version)
+    canonical = load_canonical_models() if canonical_models is None else canonical_models
+    manifest = verify_package(
+        directory, version=version, canonical_models=canonical
+    )
     version = manifest["version"]
     base = f"{PACKAGE_NAME}-{version}"
     target = destination or directory.parent / f"{base}.tar.gz"
-    if target.is_symlink() or (target.exists() and target.is_dir()):
-        raise ValueError(f"invalid archive destination: {target}")
+    try:
+        target_mode = target.lstat()
+    except FileNotFoundError:
+        pass
+    else:
+        if not stat.S_ISREG(target_mode.st_mode):
+            raise ValueError(f"invalid archive destination: {target}")
     target.parent.mkdir(parents=True, exist_ok=True)
     files = {path.name: path.read_bytes() for path in sorted(directory.iterdir(), key=lambda p: p.name)}
     with target.open("wb") as raw, gzip.GzipFile(filename="", fileobj=raw, mode="wb", mtime=0) as gz:

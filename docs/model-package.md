@@ -56,14 +56,20 @@ python3 scripts/test_model_package.py
 Staging requires an empty directory. Verification rejects missing, extra,
 renamed, symlinked, unsafe or tampered assets, duplicate JSON keys, wrong
 versions and manifest/inventory schema changes. It also compares the staged
-bytes with `traits/models/`.
+bytes with `traits/models/`; direct archive creation performs the same
+canonical-byte check and rejects non-regular existing destinations.
 
-The self-contained model validator checks the Smithy `2.0` version header, the
-expected namespace, `use` imports against the package shapes and Smithy
-prelude, balanced delimiters, unique top-level shape declarations, applied
-trait resolution and required canonical shapes. It does not require the Smithy
-CLI. The unchanged Rust trait crate tests (`cargo test --workspace`) continue
-to cover `MODELS` order, embedded bytes and supplemental trait validation.
+The self-contained model validator is a best-effort structural precheck only:
+it checks the comment-stripped Smithy `2.0` version header, the expected
+namespace, `use` imports against the package shapes and Smithy prelude,
+balanced delimiters, unique top-level shape declarations, applied trait
+resolution and required canonical shapes. It is not full Smithy validation and
+does not replace the Smithy CLI. Package trust relies primarily on canonical
+byte equality with `traits/models`, enforced by both verification and archive
+staging. The unchanged Rust trait crate tests (`cargo test --workspace`) cover
+`MODELS` order, embedded bytes, `VERSION` alignment and supplemental trait
+validation. The aggregate fixture projects a fixture model through the pinned
+Smithy CLI with staged feature-core package directories as imports.
 
 ## Version alignment and rollback
 
