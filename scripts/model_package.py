@@ -15,7 +15,10 @@ import re
 import stat
 import sys
 import tarfile
+import tempfile
 import tomllib
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 
@@ -589,18 +592,41 @@ def package_files(models: dict[str, bytes], version: str) -> dict[str, bytes]:
     return files
 
 
-def write_files(directory: Path, files: dict[str, bytes]) -> None:
-    if directory.is_symlink() or (directory.exists() and not directory.is_dir()):
+def output_mode(directory: Path) -> int | None:
+    try:
+        mode = directory.lstat().st_mode
+    except FileNotFoundError:
+        return None
+    if not stat.S_ISDIR(mode):
         raise ValueError(f"expected an output directory: {directory}")
-    if directory.exists() and any(directory.iterdir()):
+    if any(directory.iterdir()):
         raise ValueError(f"package directory is not empty: {directory}")
-    directory.mkdir(parents=True, exist_ok=True)
-    for name in sorted(files):
-        path = directory / name
-        path.write_bytes(files[name])
-        path.chmod(0o644)
-        os.utime(path, (0, 0))
-    os.utime(directory, (0, 0))
+    return stat.S_IMODE(mode)
+
+
+@contextmanager
+def staged_files(directory: Path, files: dict[str, bytes]) -> Iterator[Path]:
+    """Install the whole directory only after the caller verifies its contents."""
+    mode = output_mode(directory)
+    directory.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=directory.parent, prefix=".models-") as tmp:
+        staged = Path(tmp) / "package"
+        staged.mkdir()
+        for name in sorted(files):
+            path = staged / name
+            path.write_bytes(files[name])
+            path.chmod(0o644)
+            os.utime(path, (0, 0))
+        yield staged
+        if mode is not None:
+            staged.chmod(mode)
+        os.utime(staged, (0, 0))
+        # A directory rename atomically rejects files, symlinks and populated directories.
+        try:
+            staged.rename(directory)
+        except OSError:
+            output_mode(directory)  # Report the same destination errors after a race.
+            raise
 
 
 def check_package_files(directory: Path, expected_files: set[str]) -> None:
@@ -682,8 +708,8 @@ def stage(
             raise ValueError(f"{name}: model content must be bytes")
         normalized[name] = raw
     validate_models(normalized)
-    write_files(directory, package_files(normalized, version))
-    manifest = verify_package(directory, version=version, canonical_models=normalized)
+    with staged_files(directory, package_files(normalized, version)) as staged:
+        manifest = verify_package(staged, version=version, canonical_models=normalized)
     if archive:
         archive_package(directory, version=version)
     return manifest
@@ -705,11 +731,11 @@ def release(directory: Path) -> dict:
         ],
     }
     files = {**models, "rusty-smithy.json": json_bytes(manifest)}
-    write_files(directory, files)
-    check_package_files(directory, set(files))
-    for name, data in files.items():
-        if (directory / name).read_bytes() != data:
-            raise ValueError(f"{name}: staged bytes differ from the expected release")
+    with staged_files(directory, files) as staged:
+        check_package_files(staged, set(files))
+        for name, data in files.items():
+            if (staged / name).read_bytes() != data:
+                raise ValueError(f"{name}: staged bytes differ from the expected release")
     return manifest
 
 

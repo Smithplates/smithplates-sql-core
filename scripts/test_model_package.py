@@ -208,6 +208,81 @@ class PackageTests(unittest.TestCase):
             package.release(upload)
         self.assertEqual(list(target.iterdir()), [])
 
+    def test_staging_preserves_empty_directory_mode_and_resets_mtime(self):
+        for build in (package.stage, package.release):
+            with self.subTest(build=build.__name__):
+                output = self.root / build.__name__
+                output.mkdir()
+                output.chmod(0o750)
+                build(output)
+                if os.name != "nt":
+                    self.assertEqual(stat.S_IMODE(output.stat().st_mode), 0o750)
+                    self.assertEqual(output.stat().st_mtime, 0)
+
+    def test_interrupted_and_corrupt_model_writes_are_never_published(self):
+        write = Path.write_bytes
+
+        def partial_write(path, data):
+            if path.name != EXPECTED_MODELS[0]:
+                return write(path, data)
+            count = write(path, data[:1])
+            if interrupted:
+                raise OSError("interrupted model write")
+            return count  # Verification must catch a silent short write.
+
+        for build in (package.stage, package.release):
+            for interrupted in (True, False):
+                with self.subTest(build=build.__name__, interrupted=interrupted):
+                    parent = self.root / f"{build.__name__}-{interrupted}"
+                    output = parent / "package"
+                    if not interrupted:
+                        output.mkdir(parents=True)
+                    with patch.object(Path, "write_bytes", partial_write):
+                        with self.assertRaises(OSError if interrupted else ValueError):
+                            build(output)
+                    if interrupted:
+                        self.assertEqual(list(parent.iterdir()), [])
+                    else:
+                        self.assertEqual(list(parent.iterdir()), [output])
+                        self.assertEqual(list(output.iterdir()), [])
+
+    def test_staging_rejects_destination_changes_at_rename(self):
+        rename = os.rename
+        target = self.root / "target"
+        target.mkdir()
+
+        def race(source, destination):
+            # Install the competing entry after the last check, just before rename.
+            if kind == "manifest":
+                (output / manifest).write_bytes(b"first writer")
+            elif kind == "symlink":
+                output.symlink_to(target, target_is_directory=True)
+            else:
+                output.write_bytes(b"first writer")
+            return rename(source, destination)
+
+        for build, manifest in (
+            (package.stage, package.MANIFEST),
+            (package.release, "rusty-smithy.json"),
+        ):
+            for kind in ("manifest", "symlink", "file"):
+                with self.subTest(build=build.__name__, kind=kind):
+                    parent = self.root / f"{build.__name__}-{kind}"
+                    output = parent / "package"
+                    if kind == "manifest":
+                        output.mkdir(parents=True)
+                    with patch.object(os, "rename", race), self.assertRaises(ValueError):
+                        build(output)
+                    self.assertEqual(list(parent.iterdir()), [output])
+                    if kind == "manifest":
+                        self.assertEqual(list(output.iterdir()), [output / manifest])
+                        self.assertEqual((output / manifest).read_bytes(), b"first writer")
+                    elif kind == "symlink":
+                        self.assertEqual(output.readlink(), target)
+                        self.assertEqual(list(target.iterdir()), [])
+                    else:
+                        self.assertEqual(output.read_bytes(), b"first writer")
+
     def test_rejects_missing_extra_renamed_and_tampered_assets(self):
         cases = []
         missing = self.staged("missing")
